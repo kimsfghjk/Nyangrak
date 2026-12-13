@@ -393,6 +393,27 @@ namespace Nyangrak
             closeRt.anchoredPosition = new Vector2(-4f, 4f);
             topClose.onClick.AddListener(OnResumeClicked);
 
+            // 제작자 크레딧 배지 (닫기 버튼 왼쪽, 우측 정렬)
+            // 학번·이름 문구는 NyangrakCredits 단일 진실원에서만 가져온다. (하드코딩 금지)
+            RectTransform devCredit = NyangrakUIKit.CreateComicBox(
+                header, "DeveloperCreditBadge", new Vector2(244f, 34f),
+                new Color(0.07f, 0.08f, 0.12f, 0.96f), NyangrakUIKit.HazardYellow,
+                skewX: -0.12f, borderThickness: 2.5f, shadowOffset: new Vector2(3f, -3f), addHalftone: false,
+                out _, out _);
+            devCredit.anchorMin = new Vector2(1f, 0.5f);
+            devCredit.anchorMax = new Vector2(1f, 0.5f);
+            devCredit.pivot = new Vector2(1f, 0.5f);
+            devCredit.anchoredPosition = new Vector2(-72f, 4f);
+            devCredit.sizeDelta = new Vector2(244f, 34f);
+
+            Text devCreditText = NyangrakUIKit.CreateComicText(
+                devCredit, "Label", NyangrakCredits.CreditBadge,
+                13, FontStyle.Bold, NyangrakUIKit.HazardYellow, TextAnchor.MiddleCenter, false, false);
+            NyangrakUIKit.StretchFull(devCreditText.rectTransform, 8f, 2f, 8f, 2f);
+            devCreditText.resizeTextForBestFit = true;
+            devCreditText.resizeTextMinSize = 10;
+            devCreditText.resizeTextMaxSize = 13;
+
             // 헤더 하단 구분선
             RectTransform divider = NyangrakUIKit.CreateRect(card, "HeaderDivider");
             divider.anchorMin = new Vector2(0f, 1f);

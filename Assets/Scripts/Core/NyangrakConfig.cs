@@ -198,6 +198,19 @@ namespace Nyangrak
     }
 
     /// <summary>
+    /// 제작자 학번·이름 크레딧 표기의 단일 진실원(Single Source of Truth).
+    /// 타이틀, 인게임 HUD, 환경 설정, 클리어 화면이 동일한 상수를 참조한다.
+    /// </summary>
+    public static class NyangrakCredits
+    {
+        public const string StudentId = "2026111956";
+        public const string DeveloperName = "김이환";
+        public const string CreditPlain = StudentId + " " + DeveloperName;
+        public const string CreditFooter = "제작 · " + StudentId + " " + DeveloperName;
+        public const string CreditBadge = "DEV // " + StudentId + " " + DeveloperName;
+    }
+
+    /// <summary>
     /// Unity TagManager에 정의된 프로젝트 표준 레이어 이름 및 마스크 단일 진실원.
     /// </summary>
     public static class NyangrakLayers

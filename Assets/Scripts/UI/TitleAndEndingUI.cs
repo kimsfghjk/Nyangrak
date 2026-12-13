@@ -404,6 +404,29 @@ namespace Nyangrak
             tipText.resizeTextForBestFit = true;
             tipText.resizeTextMinSize = 10;
             tipText.resizeTextMaxSize = 15;
+
+            // ── 제작자 크레딧 배지 (패널 우하단) ──
+            // 학번·이름 문구는 NyangrakCredits 단일 진실원에서만 가져온다. (하드코딩 금지)
+            RectTransform creditBadge = NyangrakUIKit.CreateComicBox(
+                panelRt, "DeveloperCreditBadge", new Vector2(292f, 44f),
+                new Color(0.07f, 0.08f, 0.12f, 0.92f), NyangrakUIKit.HazardYellow,
+                -0.12f, 2.5f, new Vector2(4f, -4f), false,
+                out Image creditBadgeFill, out Image creditBadgeBorder);
+            creditBadge.anchorMin = new Vector2(1f, 0f);
+            creditBadge.anchorMax = new Vector2(1f, 0f);
+            creditBadge.pivot = new Vector2(1f, 0f);
+            creditBadge.anchoredPosition = new Vector2(-34f, 28f);
+            creditBadge.sizeDelta = new Vector2(292f, 44f);
+            if (creditBadgeFill != null) creditBadgeFill.raycastTarget = false;
+            if (creditBadgeBorder != null) creditBadgeBorder.raycastTarget = false;
+
+            Text creditBadgeText = NyangrakUIKit.CreateComicText(
+                creditBadge, "Label", NyangrakCredits.CreditFooter,
+                16, FontStyle.Bold, NyangrakUIKit.PaperCream, TextAnchor.MiddleCenter, true, true);
+            NyangrakUIKit.StretchFull(creditBadgeText.rectTransform, 10f, 2f, 10f, 2f);
+            creditBadgeText.resizeTextForBestFit = true;
+            creditBadgeText.resizeTextMinSize = 11;
+            creditBadgeText.resizeTextMaxSize = 16;
         }
 
         private void BuildKeycapGrid(RectTransform grid)
@@ -565,6 +588,28 @@ namespace Nyangrak
                 SetLeftTop(restartRt, 2f, -306f, 320f, 74f);
             }
             victoryRestartButton = restart;
+
+            // ── 제작자 크레딧 플레이트 (재시작 버튼과 같은 하단 행, 우측 정렬) ──
+            RectTransform victoryCredit = NyangrakUIKit.CreateComicBox(
+                content, "DeveloperCreditPlate", new Vector2(296f, 44f),
+                NyangrakUIKit.AsphaltCard, NyangrakUIKit.StreetOrange,
+                -0.10f, 2.5f, new Vector2(4f, -4f), false,
+                out Image victoryCreditFill, out Image victoryCreditBorder);
+            victoryCredit.anchorMin = new Vector2(1f, 1f);
+            victoryCredit.anchorMax = new Vector2(1f, 1f);
+            victoryCredit.pivot = new Vector2(1f, 1f);
+            victoryCredit.anchoredPosition = new Vector2(0f, -322f);
+            victoryCredit.sizeDelta = new Vector2(296f, 44f);
+            if (victoryCreditFill != null) victoryCreditFill.raycastTarget = false;
+            if (victoryCreditBorder != null) victoryCreditBorder.raycastTarget = false;
+
+            Text victoryCreditText = NyangrakUIKit.CreateComicText(
+                victoryCredit, "Label", NyangrakCredits.CreditFooter,
+                16, FontStyle.Bold, NyangrakUIKit.HazardYellow, TextAnchor.MiddleCenter, true, true);
+            NyangrakUIKit.StretchFull(victoryCreditText.rectTransform, 10f, 2f, 10f, 2f);
+            victoryCreditText.resizeTextForBestFit = true;
+            victoryCreditText.resizeTextMinSize = 11;
+            victoryCreditText.resizeTextMaxSize = 16;
         }
 
         private void BuildStatCard(
@@ -692,6 +737,16 @@ namespace Nyangrak
                 SetLeftTop(retryRt, 2f, -206f, 320f, 74f);
             }
             gameOverRestartButton = retry;
+
+            // ── 제작자 크레딧 캡션 (스플래시 우하단) ──
+            Text gameOverCredit = NyangrakUIKit.CreateComicText(
+                content, "DeveloperCreditCaption", NyangrakCredits.CreditFooter,
+                14, FontStyle.Bold, NyangrakUIKit.MutedInk, TextAnchor.MiddleRight, false, true);
+            gameOverCredit.rectTransform.anchorMin = new Vector2(1f, 0f);
+            gameOverCredit.rectTransform.anchorMax = new Vector2(1f, 0f);
+            gameOverCredit.rectTransform.pivot = new Vector2(1f, 0f);
+            gameOverCredit.rectTransform.anchoredPosition = new Vector2(0f, 4f);
+            gameOverCredit.rectTransform.sizeDelta = new Vector2(260f, 26f);
         }
 
         // ──────────────────────────────────────────────

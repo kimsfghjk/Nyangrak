@@ -221,6 +221,7 @@ namespace Nyangrak
             BuildKungFuDeck(hudRoot.transform);
             BuildCoreSkillDeck(hudRoot.transform);
             BuildWallRunStrip(hudRoot.transform);
+            BuildDeveloperWatermark(hudRoot.transform);
             BuildInteractSticker(hudRoot.transform);
             BuildBannerRibbon(hudRoot.transform);
             BuildScreenFlash(hudRoot.transform);
@@ -1527,6 +1528,41 @@ namespace Nyangrak
             _wallRunFill.fillOrigin = (int)Image.OriginHorizontal.Left;
             _wallRunFill.fillAmount = 1f;
             NyangrakUIKit.ApplySkew(_wallRunFill, -0.16f);
+        }
+
+        /// <summary>
+        /// 하단 중앙 제작자 크레딧 워터마크 필. NeoWallRunBar(y=128) 아래, 좌우 스킬 덱 사이에
+        /// 조용히 붙어 클릭·레이캐스트를 방해하지 않는다. 문구는 NyangrakCredits 단일 진실원을 따른다.
+        /// </summary>
+        private void BuildDeveloperWatermark(Transform parent)
+        {
+            RectTransform pill = NyangrakUIKit.CreateComicBox(
+                parent, "NeoDeveloperWatermark", new Vector2(246f, 30f),
+                new Color(0.06f, 0.07f, 0.11f, 0.72f), new Color(1f, 0.83f, 0.17f, 0.45f),
+                -0.12f, 1.5f, Vector2.zero, false,
+                out Image pillFill, out Image pillBorder);
+            pill.anchorMin = new Vector2(0.5f, 0f);
+            pill.anchorMax = new Vector2(0.5f, 0f);
+            pill.pivot = new Vector2(0.5f, 0f);
+            pill.anchoredPosition = new Vector2(0f, 14f);
+            pill.sizeDelta = new Vector2(246f, 30f);
+
+            if (pillFill != null) pillFill.raycastTarget = false;
+            if (pillBorder != null) pillBorder.raycastTarget = false;
+
+            CanvasGroup group = pill.GetComponent<CanvasGroup>();
+            if (group == null) group = pill.gameObject.AddComponent<CanvasGroup>();
+            group.interactable = false;
+            group.blocksRaycasts = false;
+
+            Text creditText = NyangrakUIKit.CreateComicText(
+                pill, "Label", NyangrakCredits.CreditFooter,
+                13, FontStyle.Bold, new Color(0.95f, 0.93f, 0.86f, 0.88f),
+                TextAnchor.MiddleCenter, false, true);
+            NyangrakUIKit.StretchFull(creditText.rectTransform, 8f, 1f, 8f, 1f);
+            creditText.resizeTextForBestFit = true;
+            creditText.resizeTextMinSize = 9;
+            creditText.resizeTextMaxSize = 13;
         }
 
         private void BuildInteractSticker(Transform parent)
