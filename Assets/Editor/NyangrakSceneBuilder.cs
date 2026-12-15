@@ -6,6 +6,7 @@ using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.AI;
 using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.UI;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
@@ -21,9 +22,7 @@ namespace Nyangrak.EditorTools
         private const string MatFolder = "Assets/Materials/Nyangrak";
         private const string ArtFolder = "Assets/Art";
         private const string KittyFbxPath = "Assets/Art/StrayCat/Meshes/Kitty_001.fbx";
-        private const string KittyFurMeshPath = "Assets/Art/StrayCat/Kitty_Fur.asset";
         private const string KittyControllerPath = "Assets/Art/StrayCat/Animations/Kitty.controller";
-        private const string CatCollarMeshPath = "Assets/Art/StrayCat/CatCollar.asset";
 
         /// <summary>캠페인 밸런스 데이터 에셋 경로 (NyangrakResourcePaths 기준 파생).</summary>
         private static string CampaignBalanceAssetPath =>
@@ -32,6 +31,14 @@ namespace Nyangrak.EditorTools
         /// <summary>상점 카탈로그 데이터 에셋 경로 (NyangrakResourcePaths 기준 파생).</summary>
         private static string ShopCatalogAssetPath =>
             "Assets/Resources/" + NyangrakResourcePaths.ShopCatalogAssetPath + ".asset";
+
+        /// <summary>오디오 카탈로그 데이터 에셋 경로 (NyangrakResourcePaths 기준 파생).</summary>
+        private static string AudioLibraryAssetPath =>
+            "Assets/Resources/" + NyangrakResourcePaths.AudioLibraryAssetPath + ".asset";
+
+        /// <summary>InputActionAsset 에셋 경로 (NyangrakResourcePaths 기준 파생).</summary>
+        private static string InputActionsAssetPath =>
+            "Assets/Resources/" + NyangrakResourcePaths.InputActionsAssetPath + ".inputactions";
 
         private static void WarnIfLayerMissing(string layerName, int layer)
         {
@@ -52,10 +59,28 @@ namespace Nyangrak.EditorTools
         private static Mesh _bipedalShinFootMesh;
         private static readonly Mesh[] _bipedalTailMeshes = new Mesh[5];
 
+        private static void ClearStaticCaches()
+        {
+            MatCache.Clear();
+            NyangrakMeshFactory.ClearCache();
+            NyangrakTextureFactory.ClearCaches();
+            _kittyHeadMesh = null;
+            _bipedalBackHeadCapMesh = null;
+            _bipedalTorsoMesh = null;
+            _bipedalUpperArmMesh = null;
+            _bipedalForearmPawMesh = null;
+            _bipedalThighMesh = null;
+            _bipedalShinFootMesh = null;
+            for (int i = 0; i < _bipedalTailMeshes.Length; i++)
+            {
+                _bipedalTailMeshes[i] = null;
+            }
+        }
+
         [MenuItem("Nyangrak/Build Complete Game Scene")]
         public static void BuildCompleteGameScene()
         {
-            MatCache.Clear();
+            ClearStaticCaches();
             EnsureDirectories();
 
             // 0. 데이터 에셋(ShopCatalog / CampaignBalance / AudioLibrary / VfxTextureCatalog)을 먼저 보증한다.
@@ -100,7 +125,27 @@ namespace Nyangrak.EditorTools
             // DontDestroyOnLoad(gameObject), which would otherwise keep the
             // GameManager (and its stale scene references) alive across restarts.
             GameObject soundObj = new GameObject("SoundManager");
-            soundObj.AddComponent<SoundManager>();
+            SoundManager soundManager = soundObj.AddComponent<SoundManager>();
+            AudioLibraryAsset audioLibrary = AssetDatabase.LoadAssetAtPath<AudioLibraryAsset>(AudioLibraryAssetPath);
+            if (audioLibrary != null)
+            {
+                SerializedObject soundSerialized = new SerializedObject(soundManager);
+                SerializedProperty audioLibraryProp = soundSerialized.FindProperty("audioLibrary");
+                if (audioLibraryProp != null)
+                {
+                    audioLibraryProp.objectReferenceValue = audioLibrary;
+                    soundSerialized.ApplyModifiedPropertiesWithoutUndo();
+                }
+                else
+                {
+                    Debug.LogWarning("[NyangrakSceneBuilder] SoundManager.audioLibrary 직렬화 프로퍼티를 찾지 못해 " +
+                                     "AudioLibrary.asset 참조를 주입하지 못했습니다.");
+                }
+            }
+            else
+            {
+                Debug.LogWarning("[NyangrakSceneBuilder] AudioLibrary.asset을 찾지 못했습니다: " + AudioLibraryAssetPath);
+            }
 
             GameObject camObj = new GameObject("Main Camera");
             camObj.tag = "MainCamera";
@@ -169,12 +214,24 @@ namespace Nyangrak.EditorTools
                 barricade1, barricade3, barricade4);
 
             // 8. Shop 1 (Zone 2) & Shop 2 (Zone 4 Outpost before Final Boss)
+            ShopCatalogAsset shopCatalog = AssetDatabase.LoadAssetAtPath<ShopCatalogAsset>(ShopCatalogAssetPath);
+            if (shopCatalog == null)
+            {
+                Debug.LogWarning("[NyangrakSceneBuilder] ShopCatalog.asset을 찾지 못해 상점 간판/UI에 기본 상인 이름을 사용합니다: " +
+                                 ShopCatalogAssetPath);
+            }
+            string merchantName = shopCatalog != null && !string.IsNullOrEmpty(shopCatalog.merchantName)
+                ? shopCatalog.merchantName
+                : "양말이";
+            string shopKeyLabel = NyangrakInput.GetDisplayLabel("Interact", NyangrakGameplayRules.KeyLabelShop);
+            string marketSignText = merchantName + " · 암시장 [" + shopKeyLabel + "]";
+            string outpostSignText = merchantName + " · 출장점 [" + shopKeyLabel + "]";
             BuildShopStallAndNpc(envRoot.transform, charsRoot.transform,
                 "Yangmal_BlackMarketStall", "NPC_Yangmal_Shop",
-                new Vector3(4.5f, 0f, 38.2f), Quaternion.identity, "양말이 암시장 [G]");
+                new Vector3(4.5f, 0f, 38.2f), Quaternion.identity, marketSignText);
             BuildShopStallAndNpc(envRoot.transform, charsRoot.transform,
                 "Yangmal_OutpostStall", "NPC_Yangmal_Outpost",
-                new Vector3(56.0f, 0f, 8.6f), Quaternion.identity, "양말이 출장점 [G]");
+                new Vector3(56.0f, 0f, 8.6f), Quaternion.identity, outpostSignText);
 
             // 9. Zone 5 Final Boss ('골목대장 뚱호') + Phase-2 Escort Summons + Arena Trigger
             //    보스 스탯·위치·스케일·배너·초상화 키는 CampaignBalanceAsset.finalBossDtungho에서 읽는다.
@@ -213,6 +270,7 @@ namespace Nyangrak.EditorTools
             if (summonSpecs == null || summonSpecs.Length == 0)
             {
                 Debug.LogWarning("[NyangrakSceneBuilder] finalBossPhase2Summons가 비어 있어 2페이즈 호위대 없이 진행합니다.");
+                summonSpecs = System.Array.Empty<EnemyUnitSpec>();
             }
             List<EnemyAI> phase2Summons = new List<EnemyAI>();
             for (int si = 0; si < summonSpecs.Length; si++)
@@ -249,7 +307,7 @@ namespace Nyangrak.EditorTools
             BuildBossArenaTrigger(envRoot.transform, finalBoss);
 
             // 10. Clean UI Canvas Containers (Neo-Seoul UI is built at runtime by HUDController / SimpleShopUI / TitleAndEndingUI)
-            BuildUICanvas();
+            BuildUICanvas(shopCatalog);
 
             // 10.5 Save scene to disk BEFORE baking NavMesh so Unity never opens
             // the modal "The untitled scene needs saving" dialog, then save again with NavMesh linked.
@@ -284,6 +342,21 @@ namespace Nyangrak.EditorTools
             if (!Directory.Exists("Assets/Scenes")) Directory.CreateDirectory("Assets/Scenes");
             if (!Directory.Exists(MatFolder)) Directory.CreateDirectory(MatFolder);
             if (!Directory.Exists(ArtFolder)) Directory.CreateDirectory(ArtFolder);
+        }
+
+        /// <summary>
+        /// 북어포(PollockFish) 전용 PBR 머티리얼. 같은 이름의 머티리얼을 서로 다른 인자로
+        /// 중복 호출하면 두 번째 인자가 조용히 무시되므로, 상점/무기 양쪽이 이 헬퍼 하나를 공유한다.
+        /// </summary>
+        private static Material GetPollockFishMaterial()
+        {
+            return GetMat(
+                "PollockFish_PBR",
+                Color.white,
+                0.05f,
+                0.35f,
+                new Color(0.13f, 0.085f, 0.02f),
+                NyangrakTextureFactory.GetCatFurTexture(NyangrakRigNames.FurStylePollockScales));
         }
 
         private static Material GetMat(
@@ -326,41 +399,41 @@ namespace Nyangrak.EditorTools
                 mat.shader = shader;
             }
 
-            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", baseColor);
-            if (mat.HasProperty("_Color")) mat.color = baseColor;
-            if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", metallic);
-            if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", smoothness);
+            if (mat.HasProperty(NyangrakShaders.PropBaseColor)) mat.SetColor(NyangrakShaders.PropBaseColor, baseColor);
+            if (mat.HasProperty(NyangrakShaders.PropColor)) mat.SetColor(NyangrakShaders.PropColor, baseColor);
+            if (mat.HasProperty(NyangrakShaders.PropMetallic)) mat.SetFloat(NyangrakShaders.PropMetallic, metallic);
+            if (mat.HasProperty(NyangrakShaders.PropSmoothness)) mat.SetFloat(NyangrakShaders.PropSmoothness, smoothness);
 
-            if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", albedoTex);
-            if (mat.HasProperty("_MainTex")) mat.SetTexture("_MainTex", albedoTex);
+            if (mat.HasProperty(NyangrakShaders.PropBaseMap)) mat.SetTexture(NyangrakShaders.PropBaseMap, albedoTex);
+            if (mat.HasProperty(NyangrakShaders.PropMainTex)) mat.SetTexture(NyangrakShaders.PropMainTex, albedoTex);
 
             if (tiling.HasValue)
             {
-                if (mat.HasProperty("_BaseMap")) mat.SetTextureScale("_BaseMap", tiling.Value);
-                if (mat.HasProperty("_MainTex")) mat.SetTextureScale("_MainTex", tiling.Value);
+                if (mat.HasProperty(NyangrakShaders.PropBaseMap)) mat.SetTextureScale(NyangrakShaders.PropBaseMap, tiling.Value);
+                if (mat.HasProperty(NyangrakShaders.PropMainTex)) mat.SetTextureScale(NyangrakShaders.PropMainTex, tiling.Value);
             }
 
-            if (normalTex != null && mat.HasProperty("_BumpMap"))
+            if (normalTex != null && mat.HasProperty(NyangrakShaders.PropBumpMap))
             {
-                mat.SetTexture("_BumpMap", normalTex);
-                mat.SetFloat("_BumpScale", bumpScale);
-                mat.EnableKeyword("_NORMALMAP");
+                mat.SetTexture(NyangrakShaders.PropBumpMap, normalTex);
+                mat.SetFloat(NyangrakShaders.PropBumpScale, bumpScale);
+                mat.EnableKeyword(NyangrakShaders.KeywordNormalMap);
             }
 
-            if (emission.HasValue && mat.HasProperty("_EmissionColor"))
+            if (emission.HasValue && mat.HasProperty(NyangrakShaders.PropEmissionColor))
             {
-                mat.EnableKeyword("_EMISSION");
-                mat.SetColor("_EmissionColor", emission.Value);
+                mat.EnableKeyword(NyangrakShaders.KeywordEmission);
+                mat.SetColor(NyangrakShaders.PropEmissionColor, emission.Value);
                 if (albedoTex != null && mat.HasProperty("_EmissionMap"))
                 {
                     mat.SetTexture("_EmissionMap", albedoTex);
                 }
                 mat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeEmissive;
             }
-            else if (mat.HasProperty("_EmissionColor"))
+            else if (mat.HasProperty(NyangrakShaders.PropEmissionColor))
             {
-                mat.SetColor("_EmissionColor", Color.black);
-                mat.DisableKeyword("_EMISSION");
+                mat.SetColor(NyangrakShaders.PropEmissionColor, Color.black);
+                mat.DisableKeyword(NyangrakShaders.KeywordEmission);
             }
 
             EditorUtility.SetDirty(mat);
@@ -437,7 +510,13 @@ namespace Nyangrak.EditorTools
             vol.isGlobal = true;
             vol.priority = 5f;
 
-            string profilePath = "Assets/Settings/NyangrakVolumeProfile.asset";
+            string settingsFolder = "Assets/Settings";
+            if (!AssetDatabase.IsValidFolder(settingsFolder))
+            {
+                AssetDatabase.CreateFolder("Assets", "Settings");
+                AssetDatabase.Refresh();
+            }
+            string profilePath = settingsFolder + "/NyangrakVolumeProfile.asset";
             VolumeProfile profile = AssetDatabase.LoadAssetAtPath<VolumeProfile>(profilePath);
             if (profile == null)
             {
@@ -1337,7 +1416,7 @@ namespace Nyangrak.EditorTools
         {
             Material stallWood = GetMat("StallWood_PBR", Color.white, 0f, 0.28f, null, NyangrakTextureFactory.GetWoodCrateAlbedo());
             Material awningMat = GetMat("StallAwning_PBR", Color.white, 0f, 0.25f, new Color(0.18f, 0.05f, 0.04f), NyangrakTextureFactory.GetAwningStripeAlbedo(), null, new Vector2(2f, 1f));
-            Material pollockMat = GetMat("PollockFish_PBR", Color.white, 0.05f, 0.35f, new Color(0.12f, 0.08f, 0.02f), NyangrakTextureFactory.GetCatFurTexture(NyangrakRigNames.FurStylePollockScales));
+            Material pollockMat = GetPollockFishMaterial();
             Material tunaMat = GetMat("TunaCan_PBR", Color.white, 0.55f, 0.68f, null, NyangrakTextureFactory.GetTunaCanLabelTexture());
             Material darkSteel = GetMat("DarkSteel", new Color(0.16f, 0.17f, 0.20f), 0.75f, 0.52f);
             Material bulbMat = GetMat("StallBulbGlow", new Color(1f, 0.88f, 0.55f), 0f, 0.9f, new Color(2.8f, 2.0f, 0.9f));
@@ -1477,6 +1556,41 @@ namespace Nyangrak.EditorTools
             encounter.clearHealAmount = spec.clearHealAmount;
             encounter.lockEntranceOnStart = spec.lockEntranceOnStart;
             encounter.nextWaveDelay = spec.nextWaveDelay;
+
+            // lockEntranceOnStart가 켜져 있으면 반드시 entranceBlocker 콜라이더를 연결한다.
+            // (연결되지 않으면 사망한 설정이 되므로 트리거 영역이 있으면 차단벽을 생성한다)
+            if (spec.lockEntranceOnStart)
+            {
+                if (addTrigger)
+                {
+                    GameObject blockerObj = new GameObject("EntranceBlocker");
+                    blockerObj.transform.SetParent(zoneObj.transform, false);
+                    BoxCollider blockerCol = blockerObj.AddComponent<BoxCollider>();
+                    blockerCol.isTrigger = false;
+                    blockerCol.enabled = false;
+
+                    // 트리거의 좁은 축(플레이어 진행 방향)을 기준으로 이전 구역 쪽 입구 면을 막는다.
+                    if (triggerSize.x <= triggerSize.z)
+                    {
+                        blockerObj.transform.localPosition = new Vector3(-triggerSize.x * 0.5f, 0f, 0f);
+                        blockerCol.size = new Vector3(0.6f, triggerSize.y, triggerSize.z);
+                    }
+                    else
+                    {
+                        blockerObj.transform.localPosition = new Vector3(0f, 0f, triggerSize.z * 0.5f);
+                        blockerCol.size = new Vector3(triggerSize.x, triggerSize.y, 0.6f);
+                    }
+
+                    encounter.entranceBlocker = blockerCol;
+                    Debug.Log("[NyangrakSceneBuilder] ZoneEncounter_" + spec.zoneNumber +
+                              " lockEntranceOnStart용 EntranceBlocker 콜라이더를 생성해 연결했습니다.");
+                }
+                else
+                {
+                    Debug.LogWarning("[NyangrakSceneBuilder] ZoneEncounter_" + spec.zoneNumber +
+                                     " lockEntranceOnStart=true 이지만 트리거 영역이 없어 entranceBlocker를 배치하지 못했습니다.");
+                }
+            }
 
             int waveCount = spec.waves != null ? spec.waves.Length : 0;
             ZoneEncounter.WaveData[] waveData = new ZoneEncounter.WaveData[waveCount];
@@ -1863,40 +1977,6 @@ namespace Nyangrak.EditorTools
             return cap;
         }
 
-        private static Mesh EnsureKittyFurMesh()
-        {
-            Mesh src = AssetDatabase.LoadAssetAtPath<Mesh>(KittyFbxPath);
-            if (src == null)
-            {
-                foreach (var o in AssetDatabase.LoadAllAssetsAtPath(KittyFbxPath))
-                {
-                    if (o is Mesh m) { src = m; break; }
-                }
-            }
-            if (src == null)
-            {
-                Debug.LogError("[NyangrakSceneBuilder] Kitty_001.fbx mesh not found at " + KittyFbxPath);
-                return null;
-            }
-
-            Mesh existing = AssetDatabase.LoadAssetAtPath<Mesh>(KittyFurMeshPath);
-            Mesh copy = Object.Instantiate(src);
-            copy.name = "Kitty_Fur";
-            copy.SetUVs(1, new List<Vector3>(src.vertices));
-            copy.SetUVs(2, new List<Vector3>(src.normals));
-
-            if (existing != null)
-            {
-                EditorUtility.CopySerialized(copy, existing);
-                Object.DestroyImmediate(copy);
-                EditorUtility.SetDirty(existing);
-                return existing;
-            }
-
-            AssetDatabase.CreateAsset(copy, KittyFurMeshPath);
-            return copy;
-        }
-
         private static Material CreateCatFurMaterial(string name, string furStyle, Color irisColor)
         {
             string path = $"{MatFolder}/CatFur_{name}.mat";
@@ -1964,15 +2044,21 @@ namespace Nyangrak.EditorTools
                     stripe = 1.0f; freq = 128f; warp = 3.8f;
                     chest = 0.75f; belly = 0.85f; paws = 0.35f; muzzle = 0.65f; seed = 9f; eyeScale = 1.15f;
                     break;
+                case NyangrakRigNames.FurStylePollockScales: // 북어포 몽둥이: 건어포 골드/브라운 스케일
+                    colA = new Color(0.80f, 0.66f, 0.40f);
+                    colB = new Color(0.55f, 0.40f, 0.20f);
+                    stripe = 0.55f; freq = 124f; warp = 2.6f;
+                    chest = 0f; belly = 0f; paws = 0f; muzzle = 0f; seed = 11f; eyeScale = 1.05f;
+                    break;
             }
 
-            m.SetColor("_BaseColor", Color.white);
-            m.SetColor("_ColorA", colA);
-            m.SetColor("_ColorB", colB);
+            m.SetColor(NyangrakShaders.PropBaseColor, Color.white);
+            m.SetColor(NyangrakShaders.PropColorA, colA);
+            m.SetColor(NyangrakShaders.PropColorB, colB);
             m.SetColor("_ColorP", colP);
             m.SetColor("_ColorW", colW);
             m.SetColor("_ColorPink", new Color(0.88f, 0.55f, 0.56f));
-            m.SetFloat("_StripeStrength", stripe);
+            m.SetFloat(NyangrakShaders.PropStripeStrength, stripe);
             m.SetFloat("_StripeFreq", freq);
             m.SetFloat("_StripeWarp", warp);
             m.SetFloat("_PatchAmount", patch);
@@ -1988,8 +2074,8 @@ namespace Nyangrak.EditorTools
             m.SetFloat("_Seed", seed);
             m.SetColor("_ColorEye", irisColor);
             m.SetFloat("_EyeScale", eyeScale);
-            m.SetFloat("_EyeOpen", 1f);
-            m.SetFloat("_Pupil", 0.36f);
+            m.SetFloat(NyangrakShaders.PropEyeOpen, 1f);
+            m.SetFloat(NyangrakShaders.PropPupil, 0.36f);
 
             EditorUtility.SetDirty(m);
             return m;
@@ -2030,9 +2116,9 @@ namespace Nyangrak.EditorTools
             bool isBoss)
         {
             GameObject fbxPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(KittyFbxPath);
-            Mesh collarMesh = AssetDatabase.LoadAssetAtPath<Mesh>(CatCollarMeshPath);
 
-            Material furMat = CreateCatFurMaterial(name, furStyle, irisColor);            Material whiskerMat = GetMat("CatWhisker_White", new Color(0.96f, 0.96f, 0.96f), 0f, 0.3f, new Color(0.2f, 0.2f, 0.2f));
+            Material furMat = CreateCatFurMaterial(name, furStyle, irisColor);
+            Material whiskerMat = GetMat("CatWhisker_White", new Color(0.96f, 0.96f, 0.96f), 0f, 0.3f, new Color(0.2f, 0.2f, 0.2f));
             Material darkMat = GetMat("CatDark_PBR", new Color(0.06f, 0.06f, 0.08f), 0.15f, 0.75f);
             Material eyeWhiteMat = GetMat("CatEyeWhite", Color.white, 0f, 0.85f);
             Material scarfMat = GetMat("NabiHeroScarf", new Color(0.88f, 0.14f, 0.12f), 0f, 0.32f, new Color(0.15f, 0.01f, 0.01f));
@@ -2188,7 +2274,7 @@ namespace Nyangrak.EditorTools
             GameObject pollockWeapon = null;
             if (hasPollockSlot)
             {
-                Material pollockMat = GetMat("PollockFish_PBR", Color.white, 0.05f, 0.35f, new Color(0.14f, 0.09f, 0.02f), NyangrakTextureFactory.GetCatFurTexture(NyangrakRigNames.FurStylePollockScales));
+                Material pollockMat = GetPollockFishMaterial();
                 pollockWeapon = new GameObject("PollockBatVisual");
                 pollockWeapon.transform.SetParent(armRForearm.transform, false);
                 pollockWeapon.transform.localPosition = new Vector3(0.01f, -0.19f, 0.05f);
@@ -2357,34 +2443,6 @@ namespace Nyangrak.EditorTools
             return go;
         }
 
-        private static void AttachCollarAndBell(Transform neckParent, Mesh collarMesh, Material collarMat, Material bellMat, Vector3 worldCenter, Quaternion worldRot, float scale, Vector3 bellPos, float bellRadius = 0.017f)
-        {
-            if (collarMesh != null)
-            {
-                GameObject collar = new GameObject("Collar");
-                collar.AddComponent<MeshFilter>().sharedMesh = collarMesh;
-                MeshRenderer mr = collar.AddComponent<MeshRenderer>();
-                mr.sharedMaterial = collarMat;
-                mr.shadowCastingMode = ShadowCastingMode.Off;
-                collar.transform.SetParent(neckParent, true);
-                collar.transform.position = worldCenter;
-                collar.transform.rotation = worldRot;
-                SetWorldScale(collar.transform, Vector3.one * scale);
-            }
-            CreateWorldPrim(PrimitiveType.Sphere, "Bell", neckParent, bellMat, bellPos, Quaternion.identity, Vector3.one * (bellRadius * scale));
-        }
-
-        private static void BuildCatEye(Transform head, string name, Vector3 pos, Material whiteMat, Material irisMat, Material darkMat)
-        {
-            GameObject eye = new GameObject(name);
-            eye.transform.SetParent(head, false);
-            eye.transform.localPosition = pos;
-            CreatePrimitivePart(PrimitiveType.Sphere, eye.transform, "Sclera", Vector3.zero, new Vector3(0.15f, 0.15f, 0.09f), whiteMat);
-            CreatePrimitivePart(PrimitiveType.Sphere, eye.transform, "Iris", new Vector3(0f, 0f, 0.032f), new Vector3(0.105f, 0.12f, 0.055f), irisMat);
-            CreatePrimitivePart(PrimitiveType.Sphere, eye.transform, "Pupil", new Vector3(0f, 0f, 0.052f), new Vector3(0.042f, 0.10f, 0.04f), darkMat);
-            CreatePrimitivePart(PrimitiveType.Sphere, eye.transform, "Catchlight", new Vector3(0.028f, 0.032f, 0.068f), Vector3.one * 0.028f, whiteMat);
-        }
-
         private static GameObject CreatePrimitivePart(PrimitiveType type, Transform parent, string name, Vector3 localPos, Vector3 localScale, Material mat)
         {
             GameObject go = GameObject.CreatePrimitive(type);
@@ -2398,11 +2456,76 @@ namespace Nyangrak.EditorTools
         }
 
         // ==================== UI BUILDER ====================
-        private static void BuildUICanvas()
+        private static void WireEventSystemUiInputActions(InputSystemUIInputModule uiModule)
+        {
+            if (uiModule == null) return;
+
+            InputActionAsset inputAsset = AssetDatabase.LoadAssetAtPath<InputActionAsset>(InputActionsAssetPath);
+            if (inputAsset == null)
+            {
+                Debug.LogWarning("[NyangrakSceneBuilder] InputActionAsset을 찾지 못해 EventSystem UI 입력을 연결하지 못했습니다: " +
+                                 InputActionsAssetPath);
+                return;
+            }
+
+            // .inputactions 임포터가 생성한 InputActionReference 서브에셋을 그대로 연결해야
+            // 씬에 에셋 GUID/파일ID로 영구 직렬화된다(직렬화 불가능한 런타임 임시 인스턴스 생성 방지).
+            Dictionary<string, InputActionReference> references = new Dictionary<string, InputActionReference>();
+            Object[] subAssets = AssetDatabase.LoadAllAssetsAtPath(InputActionsAssetPath);
+            for (int i = 0; i < subAssets.Length; i++)
+            {
+                if (!(subAssets[i] is InputActionReference actionReference)) continue;
+                if ((actionReference.hideFlags & HideFlags.HideInHierarchy) != 0) continue;
+
+                InputAction action = actionReference.action;
+                if (action == null || action.actionMap == null) continue;
+
+                string key = action.actionMap.name + "/" + action.name;
+                if (!references.ContainsKey(key))
+                {
+                    references.Add(key, actionReference);
+                }
+            }
+
+            uiModule.actionsAsset = inputAsset;
+
+            List<string> missingActions = new List<string>();
+            InputActionReference Resolve(string mapName, string actionName)
+            {
+                string key = mapName + "/" + actionName;
+                if (references.TryGetValue(key, out InputActionReference reference))
+                {
+                    return reference;
+                }
+                missingActions.Add(key);
+                return null;
+            }
+
+            uiModule.point = Resolve("UI", "Point");
+            uiModule.leftClick = Resolve("UI", "Click");
+            uiModule.middleClick = Resolve("UI", "MiddleClick");
+            uiModule.rightClick = Resolve("UI", "RightClick");
+            uiModule.scrollWheel = Resolve("UI", "ScrollWheel");
+            uiModule.move = Resolve("UI", "Navigate");
+            uiModule.submit = Resolve("UI", "Submit");
+            uiModule.cancel = Resolve("UI", "Cancel");
+            uiModule.trackedDevicePosition = Resolve("UI", "TrackedDevicePosition");
+            uiModule.trackedDeviceOrientation = Resolve("UI", "TrackedDeviceOrientation");
+
+            if (missingActions.Count > 0)
+            {
+                Debug.LogWarning("[NyangrakSceneBuilder] EventSystem UI InputActionReference 누락: " +
+                                 string.Join(", ", missingActions));
+            }
+            EditorUtility.SetDirty(uiModule);
+        }
+
+        private static void BuildUICanvas(ShopCatalogAsset shopCatalog)
         {
             GameObject esObj = new GameObject("EventSystem");
             esObj.AddComponent<EventSystem>();
-            esObj.AddComponent<InputSystemUIInputModule>();
+            InputSystemUIInputModule uiModule = esObj.AddComponent<InputSystemUIInputModule>();
+            WireEventSystemUiInputActions(uiModule);
 
             GameObject canvasObj = new GameObject("--- UI CANVAS ---");
             Canvas canvas = canvasObj.AddComponent<Canvas>();
@@ -2431,7 +2554,6 @@ namespace Nyangrak.EditorTools
             shopPanel.SetActive(false);
 
             // 상점 UI에 ShopCatalog.asset을 직렬화 참조로 주입한다. (런타임 자동 로드의 보조 안전장치)
-            ShopCatalogAsset shopCatalog = AssetDatabase.LoadAssetAtPath<ShopCatalogAsset>(ShopCatalogAssetPath);
             if (shopCatalog != null)
             {
                 SerializedObject shopSerialized = new SerializedObject(shopUI);
@@ -2440,6 +2562,11 @@ namespace Nyangrak.EditorTools
                 {
                     catalogProp.objectReferenceValue = shopCatalog;
                     shopSerialized.ApplyModifiedPropertiesWithoutUndo();
+                }
+                else
+                {
+                    Debug.LogWarning("[NyangrakSceneBuilder] SimpleShopUI.catalogAsset 직렬화 프로퍼티를 찾지 못해 " +
+                                     "ShopCatalog.asset 참조를 주입하지 못했습니다.");
                 }
             }
             else

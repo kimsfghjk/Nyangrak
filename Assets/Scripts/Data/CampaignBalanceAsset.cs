@@ -89,9 +89,23 @@ namespace Nyangrak
         [Header("최종 보스 2페이즈 호위대")]
         public EnemyUnitSpec[] finalBossPhase2Summons = Array.Empty<EnemyUnitSpec>();
 
+        private static bool _warnedMissingAsset;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStaticState()
+        {
+            _warnedMissingAsset = false;
+        }
+
         public static CampaignBalanceAsset Load()
         {
-            return Resources.Load<CampaignBalanceAsset>(NyangrakResourcePaths.CampaignBalanceAssetPath);
+            CampaignBalanceAsset asset = Resources.Load<CampaignBalanceAsset>(NyangrakResourcePaths.CampaignBalanceAssetPath);
+            if (asset == null && !_warnedMissingAsset)
+            {
+                _warnedMissingAsset = true;
+                Debug.LogWarning($"[CampaignBalanceAsset] Missing Resources/{NyangrakResourcePaths.CampaignBalanceAssetPath}; using default campaign settings.");
+            }
+            return asset;
         }
     }
 }

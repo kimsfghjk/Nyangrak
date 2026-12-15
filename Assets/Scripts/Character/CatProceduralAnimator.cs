@@ -185,6 +185,7 @@ namespace Nyangrak
         // Last values pushed into the fur MPB, so per-frame eye writes only happen on change
         private float _lastEyeOpen = -1f;
         private float _lastPupilValue = -1f;
+        private bool _initialized;
 
         private void Awake()
         {
@@ -195,6 +196,10 @@ namespace Nyangrak
                 unityAnimator.applyRootMotion = false;
                 unityAnimator.enabled = false;
             }
+
+            // 시리얼화된 싱글 tail 참조가 있으면 세그먼트 배열이 비어 있을 때 1세그먼트 체인으로 승격한다.
+            if ((tailSegments == null || tailSegments.Length == 0) && tail != null)
+                tailSegments = new[] { tail };
 
             _seed = Random.value * 100f;
             _gaitPhase = Random.value * Mathf.PI * 2f;
@@ -207,6 +212,7 @@ namespace Nyangrak
 
             CacheBasePose();
             CacheRenderers();
+            _initialized = true;
 
             if (pollockWeaponVisual != null) pollockWeaponVisual.SetActive(false);
             if (whiteFlagVisual != null) whiteFlagVisual.SetActive(false);
@@ -403,13 +409,22 @@ namespace Nyangrak
             _hitRecoilLocalDir = localDir;
         }
 
+        private static bool IsTimePaused()
+        {
+            // 타이틀→옵션처럼 GameState.Paused여도 timeScale이 살아 있는 화면 연출은 계속 흐르게 하고,
+            // 실제 게임 일시정지(timeScale == 0)일 때만 피격 타이머를 동결한다.
+            return GameManager.Instance != null
+                && GameManager.Instance.CurrentState == GameState.Paused
+                && Time.timeScale <= 0.0001f;
+        }
+
         /// <summary>
         /// 피격 연출 타이머들을 unscaled 시간으로 진행한다. HitStop 중에도 플래시가 식고 진동이 잦아들며,
         /// 일시정지 중에는 그대로 얼어 붙는다. 플래시 단계 전환(백열 → 적열 → 소등)에만 틴트를 다시 쓴다.
         /// </summary>
         private void TickHitFeelUnscaled()
         {
-            if (GameManager.Instance != null && GameManager.Instance.CurrentState == GameState.Paused) return;
+            if (IsTimePaused()) return;
 
             float udt = Time.unscaledDeltaTime;
 
@@ -476,6 +491,14 @@ namespace Nyangrak
             _hitImpactSquash = 0f;
             _hitImpactPhase = 0f;
             _hitRecoilTimer = 0f;
+
+            if (_initialized && bodyRoot != null)
+            {
+                bodyRoot.localPosition = _bodyBasePos;
+                bodyRoot.localScale = _bodyBaseScale;
+            }
+            _lastEyeOpen = -1f;
+            _lastPupilValue = -1f;
             ApplySurfaceTint();
         }
 
@@ -491,8 +514,10 @@ namespace Nyangrak
             {
                 tint = new Color(1.28f, 0.58f, 0.44f, 1f);
                 ember = 0.90f;
-                // CatFur clips shells when _Char >= 0.20: stay below so Fury keeps its fur silhouette.
-                scorch = NyangrakShaders.FuryScorchSafeMax;
+                // CatFur clips shells when _Char >= FurShellClipCharLimit: stay below both limits so Fury keeps its fur silhouette.
+                scorch = Mathf.Clamp(
+                    Mathf.Min(NyangrakShaders.FuryScorchSafeMax, NyangrakShaders.FurShellClipCharLimit - 0.01f),
+                    0f, 1f);
             }
 
             if (_isFlashingHit)
@@ -1775,7 +1800,7 @@ namespace Nyangrak
 
             // 피격 레이어가 살아 있는 동안에는 HitStop(timeScale ≈ 0) 중에도 포즈/스퀘시 블렌딩이
             // unscaled 속도로 따라온다(일시정지 중에는 완전 동결). 피격 프레임 1부터 연출이 즉시 읽히게 하는 핵심 분기.
-            bool isPaused = GameManager.Instance != null && GameManager.Instance.CurrentState == GameState.Paused;
+            bool isPaused = IsTimePaused();
             float feelDt = !isPaused && (_hitRecoilTimer > 0f || _hitImpactSquash > 0.001f)
                 ? Mathf.Max(dt, Time.unscaledDeltaTime)
                 : dt;

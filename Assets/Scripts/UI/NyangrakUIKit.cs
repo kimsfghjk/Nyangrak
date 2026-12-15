@@ -208,14 +208,14 @@ namespace Nyangrak
 
         private static readonly Dictionary<string, Sprite> _spriteCache = new Dictionary<string, Sprite>();
         private static readonly List<Texture2D> _proceduralTextures = new List<Texture2D>();
+        private static readonly List<Sprite> _runtimeSprites = new List<Sprite>();
         private static readonly HashSet<string> _warnedMissingResources = new HashSet<string>();
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStaticState()
         {
-            // 플레이 모드 진입 시 남아 있을 수 있는 정적 참조를 먼저 끊는다.
-            _spriteCache.Clear();
-            _proceduralTextures.Clear();
+            // 플레이 모드 진입 시 남아 있을 수 있는 런타임 생성 에셋을 먼저 정리한 뒤 참조를 끊는다.
+            DestroyRuntimeStatics();
             _warnedMissingResources.Clear();
             _whiteSprite = null;
             _hazardYellowSprite = null;
@@ -230,21 +230,44 @@ namespace Nyangrak
         private static void ResetStaticStateInternal()
         {
             Application.quitting -= ResetStaticStateInternal;
+            DestroyRuntimeStatics();
+            _warnedMissingResources.Clear();
+        }
 
-            for (int i = 0; i < _proceduralTextures.Count; i++)
-            {
-                Texture2D tex = _proceduralTextures[i];
-                if (tex != null) Object.Destroy(tex);
-            }
-            _proceduralTextures.Clear();
-
+        /// <summary>
+        /// 런타임에 생성한 스프라이트/텍스처만 파괴한다.
+        /// Resources.Load로 읽어온 프로젝트 에셋(Sprite/Texture2D)은 절대 파괴하지 않는다.
+        /// </summary>
+        private static void DestroyRuntimeStatics()
+        {
             DestroySprite(ref _whiteSprite);
             DestroySprite(ref _hazardYellowSprite);
             DestroySprite(ref _hazardCrimsonSprite);
             DestroySprite(ref _halftoneSprite);
             DestroySprite(ref _diagonalSheenSprite);
 
+            for (int i = 0; i < _runtimeSprites.Count; i++)
+            {
+                Sprite sp = _runtimeSprites[i];
+                if (sp != null) DestroyRuntimeObject(sp);
+            }
+            _runtimeSprites.Clear();
+
+            for (int i = 0; i < _proceduralTextures.Count; i++)
+            {
+                Texture2D tex = _proceduralTextures[i];
+                if (tex != null) DestroyRuntimeObject(tex);
+            }
+            _proceduralTextures.Clear();
+
             _spriteCache.Clear();
+        }
+
+        private static void DestroyRuntimeObject(Object obj)
+        {
+            if (obj == null) return;
+            if (Application.isPlaying) Object.Destroy(obj);
+            else Object.DestroyImmediate(obj);
         }
 
         private static void DestroySprite(ref Sprite sprite)
@@ -254,7 +277,7 @@ namespace Nyangrak
                 sprite = null;
                 return;
             }
-            Object.Destroy(sprite);
+            DestroyRuntimeObject(sprite);
             sprite = null;
         }
 
@@ -293,7 +316,11 @@ namespace Nyangrak
                 if (tex != null)
                 {
                     loaded = Sprite.Create(tex, new Rect(0f, 0f, tex.width, tex.height), new Vector2(0.5f, 0.5f), 100f);
-                    if (loaded != null) loaded.hideFlags = HideFlags.HideAndDontSave;
+                    if (loaded != null)
+                    {
+                        loaded.hideFlags = HideFlags.HideAndDontSave;
+                        _runtimeSprites.Add(loaded);
+                    }
                 }
             }
 

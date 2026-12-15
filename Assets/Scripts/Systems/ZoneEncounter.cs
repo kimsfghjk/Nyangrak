@@ -54,6 +54,16 @@ namespace Nyangrak
         [Tooltip("구간 클리어 배너 지속시간.")]
         [SerializeField] private float clearBannerDuration = 3.6f;
 
+        [Header("구간 클리어 연출")]
+        [Tooltip("구간 클리어 카메라 흔들림 지속 시간(초).")]
+        [SerializeField] private float clearCameraShakeDuration = 0.32f;
+        [Tooltip("구간 클리어 카메라 흔들림 강도.")]
+        [SerializeField] private float clearCameraShakeMagnitude = 0.28f;
+        [Tooltip("구간 클리어 회복 플로팅 텍스트 높이 오프셋.")]
+        [SerializeField] private float clearTextHeightOffset = 2.3f;
+        [Tooltip("구간 클리어 회복 플로팅 텍스트 스케일.")]
+        [SerializeField] private float clearTextScale = 1.25f;
+
         private bool _active;
         private bool _cleared;
         private bool _advancingWave;
@@ -77,6 +87,9 @@ namespace Nyangrak
                     WaveData wave = waves[i];
                     if (wave == null) continue;
 
+                    // 소속 중간 보스는 웨이브와 무관하게 미리 구간을 등록해 파괴 시 진행 불능을 막는다.
+                    if (wave.miniBoss != null) wave.miniBoss.SetEncounter(this);
+
                     if (i == 0)
                     {
                         // 0번 웨이브는 트리거를 밟기 전에 선제격당해도 처치 수가 세지도록 즉시 소속시킨다.
@@ -87,7 +100,6 @@ namespace Nyangrak
                                 if (enemy != null) enemy.SetEncounter(this, false);
                             }
                         }
-                        if (wave.miniBoss != null) wave.miniBoss.SetEncounter(this);
                         continue;
                     }
 
@@ -140,6 +152,7 @@ namespace Nyangrak
         public void StartEncounter()
         {
             if (_active || _cleared) return;
+            if (GameManager.Instance != null && GameManager.Instance.CurrentState != GameState.Playing) return;
 
             _active = true;
             _currentWaveIndex = 0;
@@ -163,6 +176,7 @@ namespace Nyangrak
         /// <summary>트리거를 밟기 전에 웨이브 0 적을 먼저 때도 구간 전투를 시작시킨다.</summary>
         public void EnsureStartedFromCombat()
         {
+            if (GameManager.Instance != null && GameManager.Instance.CurrentState != GameState.Playing) return;
             if (!_active && !_cleared)
             {
                 StartEncounter();
@@ -183,7 +197,27 @@ namespace Nyangrak
             if (alive > 0)
             {
                 PushWaveObjective();
-                GameManager.Instance?.ShowBanner($"적 격파! 남은 적: {alive}마리", enemyDefeatedBannerDuration);
+                WaveData wave = CurrentWave;
+                string banner;
+                if (wave != null && wave.miniBoss != null)
+                {
+                    if (member == wave.miniBoss)
+                    {
+                        banner = $"중간 보스 '{wave.miniBoss.bossName}' 격파! 남은 적: {alive}마리";
+                    }
+                    else
+                    {
+                        int escorts = Mathf.Max(0, alive - 1);
+                        banner = escorts > 0
+                            ? $"적 격파! 중간 보스 '{wave.miniBoss.bossName}' 외 {escorts}체 남음"
+                            : $"적 격파! 중간 보스 '{wave.miniBoss.bossName}'만 남음";
+                    }
+                }
+                else
+                {
+                    banner = $"적 격파! 남은 적: {alive}마리";
+                }
+                GameManager.Instance?.ShowBanner(banner, enemyDefeatedBannerDuration);
                 return;
             }
 
@@ -290,16 +324,28 @@ namespace Nyangrak
             }
         }
 
+        private WaveData CurrentWave =>
+            (waves != null && _currentWaveIndex >= 0 && _currentWaveIndex < waves.Length)
+                ? waves[_currentWaveIndex]
+                : null;
+
         private void PushWaveObjective()
         {
             int alive = CountAliveInWave(_currentWaveIndex);
-            WaveData wave = (waves != null && _currentWaveIndex >= 0 && _currentWaveIndex < waves.Length)
-                ? waves[_currentWaveIndex]
-                : null;
+            WaveData wave = CurrentWave;
             string waveTag = TotalWaves > 1 ? $"WAVE {_currentWaveIndex + 1}/{TotalWaves} · " : "";
-            string detail = (wave != null && wave.miniBoss != null && wave.miniBoss.IsAlive)
-                ? $"{waveTag}중간 보스 '{wave.miniBoss.bossName}' 외 {alive}체 격파"
-                : $"{waveTag}{FormatWaveObjective(alive)}";
+            string detail;
+            if (wave != null && wave.miniBoss != null && wave.miniBoss.IsAlive)
+            {
+                int escorts = Mathf.Max(0, alive - 1);
+                detail = escorts > 0
+                    ? $"{waveTag}중간 보스 '{wave.miniBoss.bossName}' 외 {escorts}체 격파"
+                    : $"{waveTag}중간 보스 '{wave.miniBoss.bossName}' 격파";
+            }
+            else
+            {
+                detail = $"{waveTag}{FormatWaveObjective(alive)}";
+            }
 
             GameManager.Instance?.SetObjective(ResolvedZoneTitle, detail, zoneNumber);
         }
@@ -350,14 +396,14 @@ namespace Nyangrak
                 gm.player.Heal(clearHealAmount);
                 VFXHelper.SpawnHealBurst(gm.player.transform.position + Vector3.up);
                 VFXHelper.SpawnFloatingText(
-                    gm.player.transform.position + Vector3.up * 2.3f,
+                    gm.player.transform.position + Vector3.up * clearTextHeightOffset,
                     $"구간 클리어! +{(int)clearHealAmount} HP",
-                    NyangrakColors.HealGreen, 1.25f);
+                    NyangrakColors.HealGreen, clearTextScale);
             }
 
             gm?.ShowBanner(clearBannerMessage, clearBannerDuration);
             SoundManager.Instance?.PlayZoneClear();
-            gm?.cameraController?.Shake(0.32f, 0.28f);
+            gm?.cameraController?.Shake(clearCameraShakeDuration, clearCameraShakeMagnitude);
             gm?.SetObjective(nextObjectiveTitle, nextObjectiveDetail, nextZoneNumber);
             gm?.NotifyEncounterCleared(this);
         }

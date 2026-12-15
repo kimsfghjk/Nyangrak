@@ -55,11 +55,6 @@ Shader "StrayGodHand/CatFur"
             half _Wrap, _RimStrength, _Sheen, _Seed, _EyeScale, _Char, _Ember, _Roast, _Frost, _Shock, _EyeLostL, _EyeLostR, _EyeOpen, _Pupil, _ShellK, _FurLength, _ShellCount;
             half4 _ColorEye;
         CBUFFER_END
-        // M21 wound marks (set per renderer through a MaterialPropertyBlock by CatWounds): xyz = bind pos, w = radius;
-        // info.x = kind (0 stab, 1 bald, 2 burn, 3 frostbite, 4 scrape, 5 acid melt), info.y = random.
-        float4 _WoundPos[12];
-        float4 _WoundInfo[12];
-        float _WoundCount;
 
         float hash13(float3 p)
         {
@@ -99,11 +94,13 @@ Shader "StrayGodHand/CatFur"
             #pragma vertex vert
             #pragma fragment frag
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
-            #pragma multi_compile_fragment _ _SHADOWS_SOFT
+            #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
+            #pragma multi_compile_fragment _ _ADDITIONAL_LIGHT_SHADOWS
             #pragma multi_compile _ _ADDITIONAL_LIGHTS_VERTEX _ADDITIONAL_LIGHTS
             // _CLUSTER_LIGHT_LOOP is Unity 6's replacement for the old _FORWARD_PLUS keyword:
             // it drives URP's LIGHT_LOOP_BEGIN in both Forward and Forward+ renderers.
             #pragma multi_compile _ _CLUSTER_LIGHT_LOOP
+            #pragma multi_compile_fog
             #pragma multi_compile_local _ _FURSHELL // runtime-only keyword (CatFurShells): must not be stripped from builds
             #pragma multi_compile_instancing // M28: CatFurShells draws all shells of a cat as one instanced call
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
@@ -122,6 +119,7 @@ Shader "StrayGodHand/CatFur"
             #ifdef _ADDITIONAL_LIGHTS_VERTEX
                 half3 vertexLight : TEXCOORD5;
             #endif
+                half fogFactor : TEXCOORD6;
             };
 
             Varyings vert(Attributes v)
@@ -150,6 +148,7 @@ Shader "StrayGodHand/CatFur"
             #ifdef _ADDITIONAL_LIGHTS_VERTEX
                 o.vertexLight = VertexLighting(pi.positionWS, o.normalWS);
             #endif
+                o.fogFactor = ComputeFogFactor(o.positionCS.z);
                 return o;
             }
 
@@ -262,73 +261,6 @@ Shader "StrayGodHand/CatFur"
                     col = lerp(col, roastCol, saturate(_Roast) * (1.0 - inEye * 0.3));
                 }
 
-                // ---- wound marks (M21), glued to bind space
-                float woundGloss = 0.0;
-                // Short-circuit: an unwounded cat (the common case) skips the whole 12-slot loop on every shell.
-                if (_WoundCount > 0.5)
-                {
-                    int wc = min((int)_WoundCount, 12);
-                    for (int wi = 0; wi < wc; wi++)
-                    {
-                        float4 wp = _WoundPos[wi];
-                        float kind = _WoundInfo[wi].x;
-                        float3 dv = p - wp.xyz;
-                        float edge = (nMid - 0.5) * 0.5;
-                        float dd = length(dv) / wp.w + edge;
-                        float blot = 1.0 - smoothstep(0.55, 1.0, dd);
-                        if (kind < 0.5)
-                        {
-                            // stab: dark hole, bloody ring, a trickle running down (bind -y)
-                            float hole = 1.0 - smoothstep(0.15, 0.35, dd);
-                            float drip = (1.0 - smoothstep(0.0, wp.w * (0.25 + nFine * 0.2), abs(dv.x + dv.z * 0.2)))
-                                       * step(dv.y, 0.0) * (1.0 - smoothstep(wp.w * 1.5, wp.w * 4.0, -dv.y));
-                            col = lerp(col, half3(0.45, 0.03, 0.03), saturate(blot * 0.9 + drip * 0.85));
-                            col = lerp(col, half3(0.08, 0.0, 0.0), hole);
-                            woundGloss += saturate(blot + drip);
-                        }
-                        else if (kind < 1.5)
-                        {
-                            // fur ripped out: raw pink skin, red dots
-                            half3 raw = lerp(half3(0.85, 0.45, 0.42), half3(0.7, 0.15, 0.12), step(0.8, nFine));
-                            col = lerp(col, raw, blot);
-                            woundGloss += blot * 0.6;
-                #ifdef _FURSHELL
-                            clip(0.4 - blot);
-                #endif
-                        }
-                        else if (kind < 2.5)
-                        {
-                            // burn blister: black crust, angry red rim
-                            float rim = saturate(blot - (1.0 - smoothstep(0.35, 0.7, dd)));
-                            col = lerp(col, half3(0.6, 0.12, 0.06), rim);
-                            col = lerp(col, half3(0.05, 0.03, 0.02), 1.0 - smoothstep(0.3, 0.7, dd));
-                        }
-                        else if (kind < 3.5)
-                        {
-                            // frostbite: pale bluish-white, purple edge
-                            col = lerp(col, half3(0.45, 0.3, 0.5), blot);
-                            col = lerp(col, half3(0.85, 0.9, 0.97), 1.0 - smoothstep(0.2, 0.65, dd));
-                        }
-                        else if (kind > 4.5)
-                        {
-                            // acid melt: slimy yellow-green rim, raw dissolving flesh, bone showing through in the middle
-                            float rim = saturate(blot - (1.0 - smoothstep(0.55, 0.85, dd)));
-                            col = lerp(col, half3(0.55, 0.6, 0.12), rim * 0.9);
-                            float flesh = 1.0 - smoothstep(0.5, 0.8, dd);
-                            col = lerp(col, lerp(half3(0.55, 0.06, 0.05), half3(0.8, 0.3, 0.25), nFine), flesh);
-                            float bone = (1.0 - smoothstep(0.18, 0.4, dd + (nMid - 0.5) * 0.3));
-                            col = lerp(col, half3(0.9, 0.86, 0.75) * (0.8 + nFine * 0.3), bone);
-                            woundGloss += blot * 1.3;
-                        }
-                        else
-                        {
-                            // scrape: streaky red abrasion
-                            float streak = step(0.5, frac(dv.z / wp.w * 3.0 + nFine));
-                            col = lerp(col, lerp(half3(0.6, 0.1, 0.08), half3(0.8, 0.35, 0.3), streak), blot);
-                        }
-                    }
-                }
-
                 // ---- scorch (M16): burnt patches spread over the noise field as _Char rises. Charcoal fur,
                 // raw singed-red rim around each patch, glowing ember cracks while _Ember is on.
                 float ch = _Char * 1.15;
@@ -382,10 +314,10 @@ Shader "StrayGodHand/CatFur"
                 inputData.normalizedScreenSpaceUV = GetNormalizedScreenSpaceUV(i.positionCS);
                 uint pixelLightCount = GetAdditionalLightsCount();
                 LIGHT_LOOP_BEGIN(pixelLightCount)
-                    Light addLight = GetAdditionalLight(lightIndex, i.positionWS);
+                    Light addLight = GetAdditionalLight(lightIndex, i.positionWS, half4(1, 1, 1, 1));
                     float nl = dot(N, addLight.direction);
                     float addWrap = saturate((nl + _Wrap) / (1.0 + _Wrap));
-                    lit += col * addLight.color * (addWrap * addLight.distanceAttenuation);
+                    lit += col * addLight.color * (addWrap * addLight.distanceAttenuation * addLight.shadowAttenuation);
                 LIGHT_LOOP_END
             #elif defined(_ADDITIONAL_LIGHTS_VERTEX)
                 lit += col * i.vertexLight;
@@ -399,8 +331,7 @@ Shader "StrayGodHand/CatFur"
                 lit += mainLight.color * pow(saturate(dot(N, H)), 48.0) * saturate(_Roast) * 0.6 * (1.0 - charMask) * mainLight.shadowAttenuation;
                 lit = lerp(lit, col, eyeGlow * 0.45); // eyes are glossy/self-lit
                 lit += emberGlow;
-                // wet wounds glisten; ice sparkles and gets a cold rim
-                lit += mainLight.color * pow(saturate(dot(N, H)), 60.0) * saturate(woundGloss) * 0.5 * mainLight.shadowAttenuation;
+                // ice sparkles and gets a cold rim
                 float sparkle = step(0.93, vnoise(sp * 400.0 + _Time.y * 0.5)) * frost;
                 lit += (mainLight.color * pow(saturate(dot(N, H)), 30.0) * 0.8 + sparkle * 1.5 + fres * half3(0.5, 0.7, 1.0) * 0.6) * frost;
 
@@ -421,6 +352,7 @@ Shader "StrayGodHand/CatFur"
                     bones *= 1.0 - sockets;
                     lit = lerp(half3(0.02, 0.05, 0.16), half3(0.85, 0.95, 1.0) * 1.6, bones) + fres * half3(0.2, 0.4, 1.0);
                 }
+                lit = MixFog(lit, i.fogFactor);
                 return half4(lit, 1.0);
             }
             ENDHLSL

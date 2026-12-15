@@ -30,6 +30,10 @@ namespace Nyangrak
         public float attackKnockback = 2.5f;
         [Tooltip("소환 직후 점프 연출 지속 시간(초).")]
         public float summonHopDuration = 0.28f;
+        [Tooltip("NavMesh 밖 소환 시 가장 가까운 지점을 탐색할 최대 반경(m).")]
+        [SerializeField] private float navMeshSampleRadius = 3.5f;
+        [Tooltip("공격 모션 재생 시간(초).")]
+        [SerializeField] private float attackAnimDuration = 0.3f;
 
         private const float RepathInterval = 0.12f;
 
@@ -100,7 +104,7 @@ namespace Nyangrak
             _initialized = true;
 
             // 소환 위치가 NavMesh 밖이면 에이전트가 절대 따라오지 못하므로 가장 가까운 지점으로 워프한다.
-            if (_agent != null && NavMesh.SamplePosition(transform.position, out NavMeshHit hit, 3.5f, NavMesh.AllAreas))
+            if (_agent != null && NavMesh.SamplePosition(transform.position, out NavMeshHit hit, navMeshSampleRadius, NavMesh.AllAreas))
             {
                 _agent.Warp(hit.position);
             }
@@ -245,8 +249,8 @@ namespace Nyangrak
             _fallbackMoveAmount = 0f;
             if (AgentReady)
             {
-                _agent.isStopped = true;
-                _agent.ResetPath();
+                if (!_agent.isStopped) _agent.isStopped = true;
+                if (_agent.hasPath || _agent.pathPending) _agent.ResetPath();
             }
         }
 
@@ -276,7 +280,7 @@ namespace Nyangrak
             _punchToggle = 1 - _punchToggle;
             bool alternate = _punchToggle == 0;
 
-            animator?.PlayAction(alternate ? CatAnimationAction.Punch1 : CatAnimationAction.Punch2, 0.3f);
+            animator?.PlayAction(alternate ? CatAnimationAction.Punch1 : CatAnimationAction.Punch2, attackAnimDuration);
             SoundManager.Instance?.PlayPunch();
 
             float windup = attackWindup;
@@ -359,8 +363,9 @@ namespace Nyangrak
 
             if (_target != null) return;
 
-            // 일반 적이 없으면 활성화된 보스
-            BossAI boss = GameManager.Instance != null ? GameManager.Instance.boss : null;
+            // 일반 적이 없으면 활성화된 보스(최종 보스 또는 구간 중간 보스)
+            GameManager gm = GameManager.Instance;
+            BossAI boss = gm != null ? (gm.ActiveBoss != null ? gm.ActiveBoss : gm.boss) : null;
             if (boss == null) return;
             if (!boss.IsAlive || !boss.IsActive) return;
 

@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace Nyangrak
@@ -10,8 +11,11 @@ namespace Nyangrak
     [DisallowMultipleComponent]
     public class BottleCapPickup : MonoBehaviour
     {
+        // GameManager 폴백 생성 경로가 런타임에 만드는 URP Lit 머티리얼 이름.
+        private const string RuntimeFallbackMaterialName = "Nyangrak_UrpLit";
+
         [Header("획득")]
-        public int capAmount = 10;
+        public int capAmount = NyangrakGameplayRules.DefaultCapDropValue;
 
         [Header("자석 / 부유 연출")]
         [Tooltip("이 거리 안에 플레이어가 들어오면 자석처럼 끌려온다.")]
@@ -28,6 +32,10 @@ namespace Nyangrak
         [SerializeField] private float collectVerticalTolerance = 1.8f;
         [Tooltip("자석 목표 지점이 되는 플레이어 가슴 높이 오프셋.")]
         [SerializeField] private float targetChestHeight = 0.9f;
+        [Tooltip("층이 다른 바닥의 픽업이 천장/바닥을 뚫고 자석에 붙지 않도록 하는 수직 허용 오차(m).")]
+        [SerializeField] private float magnetVerticalTolerance = 2.6f;
+
+        private readonly List<Material> _runtimeMaterials = new List<Material>();
 
         private Vector3 _basePosition;
         private float _bobPhase;
@@ -41,6 +49,19 @@ namespace Nyangrak
 
         private void Awake()
         {
+            // 런타임 폴백 생성 픽업이 자체 생성 머티리얼을 들고 있으면 파괴 시 함께 정리하도록 추적한다.
+            Renderer[] renderers = GetComponentsInChildren<Renderer>(true);
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                Renderer renderer = renderers[i];
+                if (renderer == null) continue;
+                Material shared = renderer.sharedMaterial;
+                if (shared != null && shared.name == RuntimeFallbackMaterialName)
+                {
+                    TrackRuntimeMaterial(shared);
+                }
+            }
+
             // 어떤 프리팹에서 생성되든 플레이어 이동을 막지 않도록 트리거로 통일한다.
             Collider[] colliders = GetComponentsInChildren<Collider>(true);
             for (int i = 0; i < colliders.Length; i++)
@@ -83,6 +104,23 @@ namespace Nyangrak
             _spinAngle = transform.eulerAngles.y;
         }
 
+        /// <summary>런타임에 생성된 머티리얼을 픽업 수명에 묶어 추적한다.</summary>
+        public void TrackRuntimeMaterial(Material material)
+        {
+            if (material == null || _runtimeMaterials.Contains(material)) return;
+            _runtimeMaterials.Add(material);
+        }
+
+        private void OnDestroy()
+        {
+            for (int i = 0; i < _runtimeMaterials.Count; i++)
+            {
+                Material material = _runtimeMaterials[i];
+                if (material != null) Destroy(material);
+            }
+            _runtimeMaterials.Clear();
+        }
+
         private void Update()
         {
             if (_collected) return;
@@ -121,10 +159,16 @@ namespace Nyangrak
 
             // 수평 거리 기준: 머리 위 높이 차이 때문에 자석이 늦게 걸리지 않도록.
             Vector3 flatDelta = player.position - transform.position;
+            float verticalDistance = Mathf.Abs(flatDelta.y);
             flatDelta.y = 0f;
             float playerDistance = flatDelta.magnitude;
 
-            if (!_magnetized && playerDistance > magnetRadius) return false;
+            // 다른 층(천장/바닥)의 픽업이 수직으로 관통해 자석에 붙지 않도록 수직 허용 오차를 함께 검사한다.
+            if (!_magnetized &&
+                (playerDistance > magnetRadius || verticalDistance > magnetVerticalTolerance))
+            {
+                return false;
+            }
 
             _magnetized = true;
             _magnetTime += Time.deltaTime;
@@ -180,8 +224,8 @@ namespace Nyangrak
 
             GameManager.Instance?.AddBottleCaps(capAmount);
 
-            VFXHelper.SpawnFloatingText(pickupPosition + Vector3.up, $"+{capAmount} 병뚜껑!", Color.yellow);
-            VFXHelper.SpawnHitSpark(pickupPosition, Color.yellow, 8);
+            VFXHelper.SpawnFloatingText(pickupPosition + Vector3.up, $"+{capAmount} 병뚜껑!", NyangrakColors.CapGold);
+            VFXHelper.SpawnHitSpark(pickupPosition, NyangrakColors.CapGold, 8);
 
             Destroy(gameObject);
         }

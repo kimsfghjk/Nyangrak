@@ -13,6 +13,7 @@ namespace Nyangrak
         private static InputActionAsset _asset;
         private static InputActionMap _playerMap;
         private static InputActionMap _shopMap;
+        private static InputActionMap _uiMap;
 
         private static InputAction _move;
         private static InputAction _look;
@@ -36,6 +37,9 @@ namespace Nyangrak
         private static InputAction _shopConfirm;
         private static InputAction[] _shopQuickBuy;
 
+        private static InputAction _uiSubmit;
+        private static InputAction _uiCancel;
+
         private static bool _initialized;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
@@ -44,11 +48,14 @@ namespace Nyangrak
             if (_asset != null)
             {
                 _asset.Disable();
+                if (Application.isPlaying) Object.Destroy(_asset);
+                else Object.DestroyImmediate(_asset);
             }
 
             _asset = null;
             _playerMap = null;
             _shopMap = null;
+            _uiMap = null;
             _move = null;
             _look = null;
             _jump = null;
@@ -69,7 +76,20 @@ namespace Nyangrak
             _shopNavigateDown = null;
             _shopConfirm = null;
             _shopQuickBuy = null;
+            _uiSubmit = null;
+            _uiCancel = null;
             _initialized = false;
+        }
+
+        private static InputAction FindRequiredAction(InputActionMap map, string actionName)
+        {
+            if (map == null) return null;
+            InputAction action = map.FindAction(actionName, false);
+            if (action == null)
+            {
+                Debug.LogWarning($"[NyangrakInput] Missing action '{map.name}/{actionName}' in InputActionAsset.");
+            }
+            return action;
         }
 
         private static void EnsureInitialized()
@@ -90,39 +110,54 @@ namespace Nyangrak
 
             _playerMap = _asset.FindActionMap("Player", false);
             _shopMap = _asset.FindActionMap("Shop", false);
+            _uiMap = _asset.FindActionMap("UI", false);
 
             if (_playerMap != null)
             {
-                _move = _playerMap.FindAction("Move", false);
-                _look = _playerMap.FindAction("Look", false);
-                _jump = _playerMap.FindAction("Jump", false);
-                _dodge = _playerMap.FindAction("Dodge", false);
-                _useTuna = _playerMap.FindAction("UseTuna", false);
-                _attack = _playerMap.FindAction("Attack", false);
-                _heavyKick = _playerMap.FindAction("HeavyKick", false);
-                _skillFlurry = _playerMap.FindAction("SkillFlurry", false);
-                _skillLaser = _playerMap.FindAction("SkillLaser", false);
-                _skillSlam = _playerMap.FindAction("SkillSlam", false);
-                _skillParry = _playerMap.FindAction("SkillParry", false);
-                _skillHurricane = _playerMap.FindAction("SkillHurricane", false);
-                _skillUltimate = _playerMap.FindAction("SkillUltimate", false);
-                _interact = _playerMap.FindAction("Interact", false);
-                _pause = _playerMap.FindAction("Pause", false);
+                _move = FindRequiredAction(_playerMap, "Move");
+                _look = FindRequiredAction(_playerMap, "Look");
+                _jump = FindRequiredAction(_playerMap, "Jump");
+                _dodge = FindRequiredAction(_playerMap, "Dodge");
+                _useTuna = FindRequiredAction(_playerMap, "UseTuna");
+                _attack = FindRequiredAction(_playerMap, "Attack");
+                _heavyKick = FindRequiredAction(_playerMap, "HeavyKick");
+                _skillFlurry = FindRequiredAction(_playerMap, "SkillFlurry");
+                _skillLaser = FindRequiredAction(_playerMap, "SkillLaser");
+                _skillSlam = FindRequiredAction(_playerMap, "SkillSlam");
+                _skillParry = FindRequiredAction(_playerMap, "SkillParry");
+                _skillHurricane = FindRequiredAction(_playerMap, "SkillHurricane");
+                _skillUltimate = FindRequiredAction(_playerMap, "SkillUltimate");
+                _interact = FindRequiredAction(_playerMap, "Interact");
+                _pause = FindRequiredAction(_playerMap, "Pause");
+            }
+            else
+            {
+                Debug.LogWarning("[NyangrakInput] Missing 'Player' action map in InputActionAsset.");
             }
 
             if (_shopMap != null)
             {
-                _shopClose = _shopMap.FindAction("Close", false);
-                _shopNavigateUp = _shopMap.FindAction("NavigateUp", false);
-                _shopNavigateDown = _shopMap.FindAction("NavigateDown", false);
-                _shopConfirm = _shopMap.FindAction("Confirm", false);
+                _shopClose = FindRequiredAction(_shopMap, "Close");
+                _shopNavigateUp = FindRequiredAction(_shopMap, "NavigateUp");
+                _shopNavigateDown = FindRequiredAction(_shopMap, "NavigateDown");
+                _shopConfirm = FindRequiredAction(_shopMap, "Confirm");
                 _shopQuickBuy = new[]
                 {
-                    _shopMap.FindAction("QuickBuy1", false),
-                    _shopMap.FindAction("QuickBuy2", false),
-                    _shopMap.FindAction("QuickBuy3", false),
-                    _shopMap.FindAction("QuickBuy4", false)
+                    FindRequiredAction(_shopMap, "QuickBuy1"),
+                    FindRequiredAction(_shopMap, "QuickBuy2"),
+                    FindRequiredAction(_shopMap, "QuickBuy3"),
+                    FindRequiredAction(_shopMap, "QuickBuy4")
                 };
+            }
+            else
+            {
+                Debug.LogWarning("[NyangrakInput] Missing 'Shop' action map in InputActionAsset.");
+            }
+
+            if (_uiMap != null)
+            {
+                _uiSubmit = FindRequiredAction(_uiMap, "Submit");
+                _uiCancel = FindRequiredAction(_uiMap, "Cancel");
             }
 
             _asset.Enable();
@@ -160,6 +195,10 @@ namespace Nyangrak
             return _shopQuickBuy[slotIndex] != null && _shopQuickBuy[slotIndex].WasPressedThisFrame();
         }
 
+        // ── UI Actions ──
+        public static bool UiSubmitPressed => WasPressed(_uiSubmit);
+        public static bool UiCancelPressed => WasPressed(_uiCancel);
+
         /// <summary>
         /// UI 안내 문구용 현재 바인딩 표시 문자열을 InputActionAsset에서 직접 조회한다.
         /// </summary>
@@ -168,6 +207,7 @@ namespace Nyangrak
             EnsureInitialized();
             InputAction action = _playerMap != null ? _playerMap.FindAction(actionName, false) : null;
             if (action == null && _shopMap != null) action = _shopMap.FindAction(actionName, false);
+            if (action == null && _uiMap != null) action = _uiMap.FindAction(actionName, false);
             if (action == null) return fallback;
 
             string display = action.GetBindingDisplayString(
@@ -183,7 +223,35 @@ namespace Nyangrak
             if (display.Equals("Right Button", System.StringComparison.OrdinalIgnoreCase)) return "RMB";
             if (display.Equals("Escape", System.StringComparison.OrdinalIgnoreCase)
                 || display.Equals("Esc", System.StringComparison.OrdinalIgnoreCase)) return "ESC";
+            if (display.Equals("Return", System.StringComparison.OrdinalIgnoreCase)) return "Enter";
             return display;
+        }
+
+        /// <summary>
+        /// 현재 바인딩에 대응하는 UI 키캡 아이콘 리소스 이름을 반환한다.
+        /// 매칭되는 아이콘이 없으면 fallbackIcon을 반환한다.
+        /// </summary>
+        public static string GetKeyIconName(string actionName, string fallbackIcon)
+        {
+            string label = GetDisplayLabel(actionName, string.Empty);
+            if (string.IsNullOrWhiteSpace(label)) return fallbackIcon;
+
+            switch (label.Trim().ToUpperInvariant())
+            {
+                case "LMB": return "key_lmb";
+                case "RMB": return "key_rmb";
+                case "SPACE": return "key_space";
+                case "SHIFT": return "key_shift";
+                case "Q": return "key_q";
+                case "E": return "key_e";
+                case "R": return "key_r";
+                case "C": return "key_c";
+                case "V": return "key_v";
+                case "F": return "key_f";
+                case "G": return "key_g";
+                case "1": return "key_1";
+                default: return fallbackIcon;
+            }
         }
 
         public static InputActionAsset Asset
@@ -238,38 +306,129 @@ namespace Nyangrak
             move.AddBinding("<Gamepad>/leftStick");
 
             InputAction look = player.AddAction("Look", InputActionType.Value);
-            look.AddBinding("<Pointer>/delta");
-            look.AddBinding("<Gamepad>/rightStick");
+            look.AddBinding("<Pointer>/delta", groups: "Keyboard&Mouse");
+            look.AddBinding("<Gamepad>/rightStick", processors: "ScaleVector2(x=12,y=12)", groups: "Gamepad");
 
-            player.AddAction("Jump", InputActionType.Button, "<Keyboard>/space");
-            player.AddAction("Dodge", InputActionType.Button, "<Keyboard>/leftShift");
-            player.AddAction("UseTuna", InputActionType.Button, "<Keyboard>/1");
-            player.AddAction("Attack", InputActionType.Button, "<Mouse>/leftButton");
-            player.AddAction("HeavyKick", InputActionType.Button, "<Mouse>/rightButton");
-            player.AddAction("SkillFlurry", InputActionType.Button, "<Keyboard>/q");
-            player.AddAction("SkillLaser", InputActionType.Button, "<Keyboard>/e");
-            player.AddAction("SkillSlam", InputActionType.Button, "<Keyboard>/r");
-            player.AddAction("SkillParry", InputActionType.Button, "<Keyboard>/c");
-            player.AddAction("SkillHurricane", InputActionType.Button, "<Keyboard>/v");
-            player.AddAction("SkillUltimate", InputActionType.Button, "<Keyboard>/f");
-            player.AddAction("Interact", InputActionType.Button, "<Keyboard>/g");
-            InputAction pause = player.AddAction("Pause", InputActionType.Button, "<Keyboard>/escape");
-            pause.AddBinding("<Gamepad>/start");
+            InputAction jump = player.AddAction("Jump", InputActionType.Button);
+            jump.AddBinding("<Keyboard>/space", groups: "Keyboard&Mouse");
+            jump.AddBinding("<Gamepad>/buttonSouth", groups: "Gamepad");
+
+            InputAction dodge = player.AddAction("Dodge", InputActionType.Button);
+            dodge.AddBinding("<Keyboard>/leftShift", groups: "Keyboard&Mouse");
+            dodge.AddBinding("<Gamepad>/buttonEast", groups: "Gamepad");
+
+            InputAction useTuna = player.AddAction("UseTuna", InputActionType.Button);
+            useTuna.AddBinding("<Keyboard>/1", groups: "Keyboard&Mouse");
+            useTuna.AddBinding("<Gamepad>/dpad/up", groups: "Gamepad");
+
+            InputAction attack = player.AddAction("Attack", InputActionType.Button);
+            attack.AddBinding("<Mouse>/leftButton", groups: "Keyboard&Mouse");
+            attack.AddBinding("<Gamepad>/buttonWest", groups: "Gamepad");
+
+            InputAction heavyKick = player.AddAction("HeavyKick", InputActionType.Button);
+            heavyKick.AddBinding("<Mouse>/rightButton", groups: "Keyboard&Mouse");
+            heavyKick.AddBinding("<Gamepad>/buttonNorth", groups: "Gamepad");
+
+            InputAction flurry = player.AddAction("SkillFlurry", InputActionType.Button);
+            flurry.AddBinding("<Keyboard>/q", groups: "Keyboard&Mouse");
+            flurry.AddBinding("<Gamepad>/leftShoulder", groups: "Gamepad");
+
+            InputAction laser = player.AddAction("SkillLaser", InputActionType.Button);
+            laser.AddBinding("<Keyboard>/e", groups: "Keyboard&Mouse");
+            laser.AddBinding("<Gamepad>/rightShoulder", groups: "Gamepad");
+
+            InputAction slam = player.AddAction("SkillSlam", InputActionType.Button);
+            slam.AddBinding("<Keyboard>/r", groups: "Keyboard&Mouse");
+            slam.AddBinding("<Gamepad>/leftTrigger", groups: "Gamepad");
+
+            InputAction parry = player.AddAction("SkillParry", InputActionType.Button);
+            parry.AddBinding("<Keyboard>/c", groups: "Keyboard&Mouse");
+            parry.AddBinding("<Gamepad>/rightTrigger", groups: "Gamepad");
+
+            InputAction hurricane = player.AddAction("SkillHurricane", InputActionType.Button);
+            hurricane.AddBinding("<Keyboard>/v", groups: "Keyboard&Mouse");
+            hurricane.AddBinding("<Gamepad>/dpad/right", groups: "Gamepad");
+
+            InputAction ultimate = player.AddAction("SkillUltimate", InputActionType.Button);
+            ultimate.AddBinding("<Keyboard>/f", groups: "Keyboard&Mouse");
+            ultimate.AddBinding("<Gamepad>/select", groups: "Gamepad");
+
+            InputAction interact = player.AddAction("Interact", InputActionType.Button);
+            interact.AddBinding("<Keyboard>/g", groups: "Keyboard&Mouse");
+            interact.AddBinding("<Gamepad>/dpad/down", groups: "Gamepad");
+
+            InputAction pause = player.AddAction("Pause", InputActionType.Button);
+            pause.AddBinding("<Keyboard>/escape", groups: "Keyboard&Mouse");
+            pause.AddBinding("<Gamepad>/start", groups: "Gamepad");
 
             InputActionMap shop = asset.AddActionMap("Shop");
-            InputAction close = shop.AddAction("Close", InputActionType.Button, "<Keyboard>/g");
-            close.AddBinding("<Keyboard>/escape");
-            InputAction navUp = shop.AddAction("NavigateUp", InputActionType.Button, "<Keyboard>/w");
-            navUp.AddBinding("<Keyboard>/upArrow");
-            InputAction navDown = shop.AddAction("NavigateDown", InputActionType.Button, "<Keyboard>/s");
-            navDown.AddBinding("<Keyboard>/downArrow");
-            InputAction confirm = shop.AddAction("Confirm", InputActionType.Button, "<Keyboard>/enter");
-            confirm.AddBinding("<Keyboard>/numpadEnter");
-            confirm.AddBinding("<Keyboard>/space");
-            shop.AddAction("QuickBuy1", InputActionType.Button, "<Keyboard>/1").AddBinding("<Keyboard>/numpad1");
-            shop.AddAction("QuickBuy2", InputActionType.Button, "<Keyboard>/2").AddBinding("<Keyboard>/numpad2");
-            shop.AddAction("QuickBuy3", InputActionType.Button, "<Keyboard>/3").AddBinding("<Keyboard>/numpad3");
-            shop.AddAction("QuickBuy4", InputActionType.Button, "<Keyboard>/4").AddBinding("<Keyboard>/numpad4");
+            InputAction close = shop.AddAction("Close", InputActionType.Button);
+            close.AddBinding("<Keyboard>/g", groups: "Keyboard&Mouse");
+            close.AddBinding("<Keyboard>/escape", groups: "Keyboard&Mouse");
+            close.AddBinding("<Gamepad>/buttonEast", groups: "Gamepad");
+
+            InputAction navUp = shop.AddAction("NavigateUp", InputActionType.Button);
+            navUp.AddBinding("<Keyboard>/w", groups: "Keyboard&Mouse");
+            navUp.AddBinding("<Keyboard>/upArrow", groups: "Keyboard&Mouse");
+            navUp.AddBinding("<Gamepad>/dpad/up", groups: "Gamepad");
+
+            InputAction navDown = shop.AddAction("NavigateDown", InputActionType.Button);
+            navDown.AddBinding("<Keyboard>/s", groups: "Keyboard&Mouse");
+            navDown.AddBinding("<Keyboard>/downArrow", groups: "Keyboard&Mouse");
+            navDown.AddBinding("<Gamepad>/dpad/down", groups: "Gamepad");
+
+            InputAction confirm = shop.AddAction("Confirm", InputActionType.Button);
+            confirm.AddBinding("<Keyboard>/enter", groups: "Keyboard&Mouse");
+            confirm.AddBinding("<Keyboard>/numpadEnter", groups: "Keyboard&Mouse");
+            confirm.AddBinding("<Keyboard>/space", groups: "Keyboard&Mouse");
+            confirm.AddBinding("<Gamepad>/buttonSouth", groups: "Gamepad");
+
+            InputAction qb1 = shop.AddAction("QuickBuy1", InputActionType.Button);
+            qb1.AddBinding("<Keyboard>/1", groups: "Keyboard&Mouse");
+            qb1.AddBinding("<Keyboard>/numpad1", groups: "Keyboard&Mouse");
+
+            InputAction qb2 = shop.AddAction("QuickBuy2", InputActionType.Button);
+            qb2.AddBinding("<Keyboard>/2", groups: "Keyboard&Mouse");
+            qb2.AddBinding("<Keyboard>/numpad2", groups: "Keyboard&Mouse");
+
+            InputAction qb3 = shop.AddAction("QuickBuy3", InputActionType.Button);
+            qb3.AddBinding("<Keyboard>/3", groups: "Keyboard&Mouse");
+            qb3.AddBinding("<Keyboard>/numpad3", groups: "Keyboard&Mouse");
+
+            InputAction qb4 = shop.AddAction("QuickBuy4", InputActionType.Button);
+            qb4.AddBinding("<Keyboard>/4", groups: "Keyboard&Mouse");
+            qb4.AddBinding("<Keyboard>/numpad4", groups: "Keyboard&Mouse");
+
+            InputActionMap ui = asset.AddActionMap("UI");
+            InputAction uiNav = ui.AddAction("Navigate", InputActionType.PassThrough);
+            uiNav.AddCompositeBinding("2DVector")
+                .With("Up", "<Keyboard>/w", groups: "Keyboard&Mouse")
+                .With("Down", "<Keyboard>/s", groups: "Keyboard&Mouse")
+                .With("Left", "<Keyboard>/a", groups: "Keyboard&Mouse")
+                .With("Right", "<Keyboard>/d", groups: "Keyboard&Mouse");
+            uiNav.AddCompositeBinding("2DVector")
+                .With("Up", "<Keyboard>/upArrow", groups: "Keyboard&Mouse")
+                .With("Down", "<Keyboard>/downArrow", groups: "Keyboard&Mouse")
+                .With("Left", "<Keyboard>/leftArrow", groups: "Keyboard&Mouse")
+                .With("Right", "<Keyboard>/rightArrow", groups: "Keyboard&Mouse");
+            uiNav.AddBinding("<Gamepad>/dpad", groups: "Gamepad");
+            uiNav.AddBinding("<Gamepad>/leftStick", groups: "Gamepad");
+
+            InputAction uiSubmit = ui.AddAction("Submit", InputActionType.Button);
+            uiSubmit.AddBinding("<Keyboard>/enter", groups: "Keyboard&Mouse");
+            uiSubmit.AddBinding("<Keyboard>/numpadEnter", groups: "Keyboard&Mouse");
+            uiSubmit.AddBinding("<Keyboard>/space", groups: "Keyboard&Mouse");
+            uiSubmit.AddBinding("<Gamepad>/buttonSouth", groups: "Gamepad");
+
+            InputAction uiCancel = ui.AddAction("Cancel", InputActionType.Button);
+            uiCancel.AddBinding("<Keyboard>/escape", groups: "Keyboard&Mouse");
+            uiCancel.AddBinding("<Gamepad>/buttonEast", groups: "Gamepad");
+
+            ui.AddAction("Point", InputActionType.PassThrough).AddBinding("<Mouse>/position", groups: "Keyboard&Mouse");
+            ui.AddAction("Click", InputActionType.PassThrough).AddBinding("<Mouse>/leftButton", groups: "Keyboard&Mouse");
+            ui.AddAction("ScrollWheel", InputActionType.PassThrough).AddBinding("<Mouse>/scroll", groups: "Keyboard&Mouse");
+            ui.AddAction("MiddleClick", InputActionType.PassThrough).AddBinding("<Mouse>/middleButton", groups: "Keyboard&Mouse");
+            ui.AddAction("RightClick", InputActionType.PassThrough).AddBinding("<Mouse>/rightButton", groups: "Keyboard&Mouse");
 
             return asset;
         }

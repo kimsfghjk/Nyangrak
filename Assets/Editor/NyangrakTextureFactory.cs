@@ -23,7 +23,22 @@ namespace Nyangrak.EditorTools
             new Dictionary<string, SurfacePair>();
         private static readonly Dictionary<string, Texture2D> SingleCache =
             new Dictionary<string, Texture2D>();
+        private static readonly HashSet<string> BuiltThisPass = new HashSet<string>();
         private static bool _forceAll;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStaticCaches()
+        {
+            ClearCaches();
+        }
+
+        /// <summary>도메인 리로드 오프/씬 재빌드 시 이전 Texture 참조가 남지 않도록 정적 캐시를 비운다.</summary>
+        public static void ClearCaches()
+        {
+            PairCache.Clear();
+            SingleCache.Clear();
+            BuiltThisPass.Clear();
+        }
 
         private struct SurfaceData
         {
@@ -52,10 +67,13 @@ namespace Nyangrak.EditorTools
         public static void EnsureAllTextures(bool forceRegenerate = false)
         {
             _forceAll = forceRegenerate;
+            ClearCaches();
             try
             {
                 Directory.CreateDirectory(FolderAbsolute);
 
+                // EnsurePair 키는 한 번만 생성되도록 BuiltThisPass로 추적한다.
+                // (forceRegenerate=true일 때 GetBrickAlbedo + GetBrickNormal이 같은 Brick 쌍을 두 번 굽지 않음)
                 GetBrickAlbedo();
                 GetBrickNormal();
                 GetConcreteAlbedo();
@@ -79,9 +97,6 @@ namespace Nyangrak.EditorTools
 
                 GetBoxHelmetTexture();
                 GetTunaCanLabelTexture();
-                GetNeonBackdropTexture("nyangrak",
-                    new Color(0.02f, 0.035f, 0.07f),
-                    new Color(0.15f, 0.95f, 1f));
 
                 AssetDatabase.SaveAssets();
                 AssetDatabase.Refresh();
@@ -90,6 +105,7 @@ namespace Nyangrak.EditorTools
             finally
             {
                 _forceAll = false;
+                BuiltThisPass.Clear();
             }
         }
 
@@ -151,8 +167,9 @@ namespace Nyangrak.EditorTools
         private static SurfacePair EnsurePair(string key, float normalStrength, Func<SurfaceData> build)
         {
             SurfacePair cached;
-            if (!_forceAll && PairCache.TryGetValue(key, out cached) &&
-                cached.Albedo != null && cached.Normal != null)
+            if (PairCache.TryGetValue(key, out cached) &&
+                cached.Albedo != null && cached.Normal != null &&
+                (!_forceAll || BuiltThisPass.Contains(key)))
             {
                 return cached;
             }
@@ -187,6 +204,7 @@ namespace Nyangrak.EditorTools
                 Normal = normal
             };
             PairCache[key] = pair;
+            BuiltThisPass.Add(key);
             return pair;
         }
 
@@ -223,7 +241,11 @@ namespace Nyangrak.EditorTools
                 loaded = LoadTexture(path, false);
             }
 
-            SingleCache[name] = loaded;
+            // null 결과는 캐시하지 않아 다음 호출에서 자가 복구를 재시도한다.
+            if (loaded != null)
+            {
+                SingleCache[name] = loaded;
+            }
             return loaded;
         }
 
@@ -291,13 +313,22 @@ namespace Nyangrak.EditorTools
         private static Texture2D LoadTexture(string path, bool isNormal)
         {
             ConfigureImporter(path, isNormal);
-            return AssetDatabase.LoadAssetAtPath<Texture2D>(path);
+            Texture2D texture = AssetDatabase.LoadAssetAtPath<Texture2D>(path);
+            if (texture == null)
+            {
+                Debug.LogWarning("[NyangrakTextureFactory] 텍스처를 로드하지 못했습니다: " + path);
+            }
+            return texture;
         }
 
         private static void ConfigureImporter(string path, bool isNormal)
         {
             TextureImporter importer = AssetImporter.GetAtPath(path) as TextureImporter;
-            if (importer == null) return;
+            if (importer == null)
+            {
+                Debug.LogWarning("[NyangrakTextureFactory] TextureImporter를 찾지 못했습니다: " + path);
+                return;
+            }
 
             TextureImporterType type = isNormal ? TextureImporterType.NormalMap : TextureImporterType.Default;
             TextureImporterCompression compression = isNormal

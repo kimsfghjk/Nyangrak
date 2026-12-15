@@ -13,6 +13,8 @@ namespace Nyangrak
         public float interactRange = 3.6f;
         public string interactMessage = $"[{NyangrakGameplayRules.KeyLabelShop}] 양말이 간이 암시장 열기";
         public float turnSpeed = 6f;
+        [Tooltip("플레이어를 바라보며 회전을 시작하는 거리 배율 (interactRange * 이 값).")]
+        [SerializeField] private float lookTurnRangeMultiplier = 1.35f;
 
         [Header("참조")]
         public CatProceduralAnimator animator;
@@ -101,7 +103,9 @@ namespace Nyangrak
 
             if (playerNear && !playerBusy)
             {
-                if (NyangrakInput.InteractPressed)
+                // 상점을 닫은 바로 그 프레임의 G 입력으로 다시 열리는 것을 방지한다.
+                bool justClosedShop = gm != null && Time.frameCount == gm.LastShopClosedFrame;
+                if (!justClosedShop && NyangrakInput.InteractPressed)
                 {
                     gm?.OpenShop();
                 }
@@ -126,7 +130,7 @@ namespace Nyangrak
             GameManager gm = GameManager.Instance;
             if (gm != null && gm.CurrentState == GameState.Shop) return;
 
-            if (FlatDistance(_playerTransform.position) > interactRange * 1.35f) return;
+            if (FlatDistance(_playerTransform.position) > interactRange * lookTurnRangeMultiplier) return;
 
             Vector3 dir = _playerTransform.position - transform.position;
             dir.y = 0f;
@@ -184,9 +188,13 @@ namespace Nyangrak
             _cachedMinPrice = minPrice;
             // 현재 바인딩 표기를 InputActionAsset에서 직접 조회해 UI 안내와 입력이 항상 일치하게 한다.
             string keyLabel = NyangrakInput.GetDisplayLabel("Interact", NyangrakGameplayRules.KeyLabelShop);
+            // 인스펙터 문구를 기본 접두어로 사용하되 기본 단축키 라벨은 현재 바인딩 라벨로 치환한다.
+            string promptPrefix = string.IsNullOrEmpty(interactMessage)
+                ? $"[{keyLabel}] 양말이 암시장 열기"
+                : interactMessage.Replace($"[{NyangrakGameplayRules.KeyLabelShop}]", $"[{keyLabel}]");
             _cachedPromptText = caps >= minPrice
-                ? $"[{keyLabel}] 양말이 암시장 열기 · 병뚜껑 {caps}개 (거래 가능!)"
-                : $"[{keyLabel}] 양말이 암시장 열기 · 병뚜껑 {caps}개";
+                ? $"{promptPrefix} · 병뚜껑 {caps}개 (거래 가능!)"
+                : $"{promptPrefix} · 병뚜껑 {caps}개";
             return _cachedPromptText;
         }
 

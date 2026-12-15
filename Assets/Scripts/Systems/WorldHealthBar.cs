@@ -12,15 +12,6 @@ namespace Nyangrak
     [DisallowMultipleComponent]
     public class WorldHealthBar : MonoBehaviour, IWorldHealthBar
     {
-        /// <summary>
-        /// URP 셰이더별 컬링 프로퍼티 ID 캐시.
-        /// 문자열 조회는 처음 한 번만 수행하고 이후에는 캐시된 ID로 접근한다.
-        /// (NyangrakConfig는 이 파일에서 수정할 수 없어 로컬 캐시로 둔다.)
-        /// </summary>
-        private static readonly int PropCull = Shader.PropertyToID("_Cull");
-        private static readonly int PropCullMode = Shader.PropertyToID("_CullMode");
-        private static readonly int PropCullModeForward = Shader.PropertyToID("_CullModeForward");
-
         [Header("크기 / 위치")]
         public float barWidth = 1.1f;
         public float barHeight = 0.14f;
@@ -341,12 +332,15 @@ namespace Nyangrak
             Material material = VFXHelper.CreateUrpUnlitMaterial(color);
 
             // 어느 쪽에서 바라봐도 보이도록 양면 렌더링 (Quad 앞/뒷면 이슈 방지).
-            // 셰이더마다 컬링 프로퍼티 이름이 다르므로 캐시된 프로퍼티 ID로 확인한다.
+            // 셰이더마다 컬링 프로퍼티 이름이 다르므로 중앙 단일 진실원의 프로퍼티 ID로 확인한다.
             if (material != null)
             {
-                if (material.HasProperty(PropCull)) material.SetFloat(PropCull, (float)CullMode.Off);
-                if (material.HasProperty(PropCullMode)) material.SetFloat(PropCullMode, (float)CullMode.Off);
-                if (material.HasProperty(PropCullModeForward)) material.SetFloat(PropCullModeForward, (float)CullMode.Off);
+                if (material.HasProperty(NyangrakShaders.PropCull))
+                    material.SetFloat(NyangrakShaders.PropCull, (float)CullMode.Off);
+                if (material.HasProperty(NyangrakShaders.PropCullMode))
+                    material.SetFloat(NyangrakShaders.PropCullMode, (float)CullMode.Off);
+                if (material.HasProperty(NyangrakShaders.PropCullModeForward))
+                    material.SetFloat(NyangrakShaders.PropCullModeForward, (float)CullMode.Off);
             }
 
             return material;

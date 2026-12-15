@@ -230,6 +230,19 @@ namespace Nyangrak.Editor
                 }
             }
 
+            if (headBoneIndices.Count == 0)
+            {
+                Debug.LogError("[NyangrakBipedalCatMeshFactory] Kitty_001 스켈레톤에서 머리 본(스컬/턱/귀)을 찾지 못해 " +
+                               "Kitty_HeadOnly 생성을 중단하고 기존 에셋을 유지합니다: " + HeadOnlyAssetPath);
+                return AssetDatabase.LoadAssetAtPath<Mesh>(HeadOnlyAssetPath);
+            }
+            if (keptTris.Count == 0)
+            {
+                Debug.LogError("[NyangrakBipedalCatMeshFactory] 머리 메시 삼각형이 0개라 빈 메시로 덮어쓰지 않고 " +
+                               "기존 에셋을 유지합니다: " + HeadOnlyAssetPath);
+                return AssetDatabase.LoadAssetAtPath<Mesh>(HeadOnlyAssetPath);
+            }
+
             Mesh headMesh = new Mesh { name = "Kitty_HeadOnly" };
             headMesh.SetVertices(outVerts);
             headMesh.SetNormals(outNormals);
@@ -241,6 +254,11 @@ namespace Nyangrak.Editor
             {
                 headMesh.boneWeights = outWeights.ToArray();
                 headMesh.bindposes = src.bindposes;
+            }
+            else
+            {
+                Debug.LogWarning("[NyangrakBipedalCatMeshFactory] Kitty_HeadOnly 스킨 가중치 수가 정점 수와 일치하지 않아 " +
+                                 $"스키닝을 적용하지 못했습니다 (정점 {outVerts.Count} / 가중치 {outWeights.Count}).");
             }
             headMesh.RecalculateBounds();
             return SaveOrUpdateMesh(headMesh, HeadOnlyAssetPath);
@@ -709,9 +727,27 @@ namespace Nyangrak.Editor
 
         private static Mesh FinalizeFurMesh(string name, List<Vector3> verts, List<Vector3> bindPos, List<int> tris, string path)
         {
+            List<int> cleanTris = new List<int>(tris.Count);
+            for (int i = 0; i + 2 < tris.Count; i += 3)
+            {
+                int a = tris[i];
+                int b = tris[i + 1];
+                int c = tris[i + 2];
+                if (a == b || b == c || c == a) continue;
+                if (a < 0 || b < 0 || c < 0 || a >= verts.Count || b >= verts.Count || c >= verts.Count) continue;
+
+                // 퇴화 삼각형(면적/외적이 사실상 0)은 노멀·바운드 계산을 오염시키므로 제외한다.
+                Vector3 cross = Vector3.Cross(verts[b] - verts[a], verts[c] - verts[a]);
+                if (cross.sqrMagnitude < 1e-10f) continue;
+
+                cleanTris.Add(a);
+                cleanTris.Add(b);
+                cleanTris.Add(c);
+            }
+
             Mesh mesh = new Mesh { name = name };
             mesh.SetVertices(verts);
-            mesh.SetTriangles(tris, 0);
+            mesh.SetTriangles(cleanTris, 0);
             mesh.RecalculateNormals();
             mesh.SetUVs(1, bindPos);
             mesh.SetUVs(2, new List<Vector3>(mesh.normals));

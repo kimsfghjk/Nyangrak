@@ -43,6 +43,7 @@ namespace Nyangrak
 
         private void OnDisable()
         {
+            StopAllCoroutines();
             // 연출 도중 오브젝트가 비활성화되면 조각이 하늘에 남으므로 즉시 정리한다.
             if (_isOpen) HidePiecesImmediately();
         }
@@ -106,7 +107,7 @@ namespace Nyangrak
             }
 
             // 출발 시점에 먼지/버스트를 터뜨려 "부서져 날아간다"는 인상을 준다.
-            Color dustColor = new Color(0.72f, 0.66f, 0.55f);
+            Color dustColor = NyangrakColors.DustBeige;
             SoundManager.Instance?.PlayBarricadeBreak();
             VFXHelper.SpawnDustPuff(center, dustColor);
             VFXHelper.SpawnShockwaveRing(center, new Color(0.9f, 0.82f, 0.6f), flyOutDistance);
@@ -147,7 +148,7 @@ namespace Nyangrak
 
             VFXHelper.SpawnDustPuff(center + right * -2.2f, dustColor);
             VFXHelper.SpawnDustPuff(center + right * 2.2f, dustColor);
-            VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2f, "통로 개방!", Color.yellow);
+            VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2f, "통로 개방!", NyangrakColors.CapGold);
         }
     }
 }

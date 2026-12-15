@@ -14,6 +14,11 @@ namespace Nyangrak
         public const string UrpUnlitShaderName = "Universal Render Pipeline/Unlit";
         public const string UrpParticlesUnlitShaderName = "Universal Render Pipeline/Particles/Unlit";
         public const string StandardShaderName = "Standard";
+        public const string SpritesDefaultShaderName = "Sprites/Default";
+        public const string UnlitColorShaderName = "Unlit/Color";
+        public const string LegacyDiffuseShaderName = "Legacy Shaders/Diffuse";
+        public const string LegacyParticlesAlphaShaderName = "Legacy Shaders/Particles/Alpha Blended";
+        public const string LegacyParticlesAdditiveShaderName = "Legacy Shaders/Particles/Additive";
         public const string SkyboxProceduralShaderName = "Skybox/Procedural";
         public const string InternalErrorShaderName = "Hidden/InternalErrorShader";
 
@@ -25,6 +30,13 @@ namespace Nyangrak
         /// <summary>URP 알파 클립(컷아웃) 키워드.</summary>
         public const string AlphaTestKeyword = "_ALPHATEST_ON";
 
+        public const string KeywordEmission = "_EMISSION";
+        public const string KeywordNormalMap = "_NORMALMAP";
+        public const string TagRenderType = "RenderType";
+        public const string TagTransparent = "Transparent";
+        public const string PassDepthOnly = "DepthOnly";
+        public const string PassShadowCaster = "ShadowCaster";
+
         /// <summary>CatFur.shader의 clip(0.3 - (_Char * 1.5 + ...)) 셸 소멸 임계값.</summary>
         public const float FurShellClipCharLimit = 0.20f;
 
@@ -34,28 +46,81 @@ namespace Nyangrak
         /// <summary>바이페달 바디(1.0m) 대비 Kitty_001 FBX 헤드 바인드 공간 스케일 비율.</summary>
         public const float BodyToKittyHeadScale = 3.55f;
 
-        public static readonly int PropBaseColor = Shader.PropertyToID("_BaseColor");
-        public static readonly int PropColor = Shader.PropertyToID("_Color");
-        public static readonly int PropTintColor = Shader.PropertyToID("_TintColor");
-        public static readonly int PropBaseMap = Shader.PropertyToID("_BaseMap");
-        public static readonly int PropMainTex = Shader.PropertyToID("_MainTex");
-        public static readonly int PropEyeOpen = Shader.PropertyToID("_EyeOpen");
-        public static readonly int PropPupil = Shader.PropertyToID("_Pupil");
-        public static readonly int PropEmber = Shader.PropertyToID("_Ember");
-        public static readonly int PropChar = Shader.PropertyToID("_Char");
-        public static readonly int PropShellCount = Shader.PropertyToID("_ShellCount");
-        public static readonly int PropFurLength = Shader.PropertyToID("_FurLength");
+        public static int PropBaseColor;
+        public static int PropColor;
+        public static int PropTintColor;
+        public static int PropBaseMap;
+        public static int PropMainTex;
+        public static int PropBumpMap;
+        public static int PropBumpScale;
+        public static int PropMetallic;
+        public static int PropSmoothness;
+        public static int PropGlossiness;
+        public static int PropEmissionColor;
+        public static int PropEyeOpen;
+        public static int PropPupil;
+        public static int PropEmber;
+        public static int PropChar;
+        public static int PropShellCount;
+        public static int PropFurLength;
+        public static int PropColorA;
+        public static int PropColorB;
+        public static int PropStripeStrength;
 
         // URP 표면/블렌드 상태 프로퍼티 ID (투명 VFX 머티리얼 설정 공용)
-        public static readonly int PropSurface = Shader.PropertyToID("_Surface");
-        public static readonly int PropBlend = Shader.PropertyToID("_Blend");
-        public static readonly int PropSrcBlend = Shader.PropertyToID("_SrcBlend");
-        public static readonly int PropDstBlend = Shader.PropertyToID("_DstBlend");
-        public static readonly int PropSrcBlendAlpha = Shader.PropertyToID("_SrcBlendAlpha");
-        public static readonly int PropDstBlendAlpha = Shader.PropertyToID("_DstBlendAlpha");
-        public static readonly int PropZWrite = Shader.PropertyToID("_ZWrite");
-        public static readonly int PropCull = Shader.PropertyToID("_Cull");
-        public static readonly int PropAlphaClip = Shader.PropertyToID("_AlphaClip");
+        public static int PropSurface;
+        public static int PropBlend;
+        public static int PropSrcBlend;
+        public static int PropDstBlend;
+        public static int PropSrcBlendAlpha;
+        public static int PropDstBlendAlpha;
+        public static int PropZWrite;
+        public static int PropCull;
+        public static int PropCullMode;
+        public static int PropCullModeForward;
+        public static int PropAlphaClip;
+
+        static NyangrakShaders()
+        {
+            InitPropertyIds();
+        }
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void InitPropertyIds()
+        {
+            PropBaseColor = Shader.PropertyToID("_BaseColor");
+            PropColor = Shader.PropertyToID("_Color");
+            PropTintColor = Shader.PropertyToID("_TintColor");
+            PropBaseMap = Shader.PropertyToID("_BaseMap");
+            PropMainTex = Shader.PropertyToID("_MainTex");
+            PropBumpMap = Shader.PropertyToID("_BumpMap");
+            PropBumpScale = Shader.PropertyToID("_BumpScale");
+            PropMetallic = Shader.PropertyToID("_Metallic");
+            PropSmoothness = Shader.PropertyToID("_Smoothness");
+            PropGlossiness = Shader.PropertyToID("_Glossiness");
+            PropEmissionColor = Shader.PropertyToID("_EmissionColor");
+            PropEyeOpen = Shader.PropertyToID("_EyeOpen");
+            PropPupil = Shader.PropertyToID("_Pupil");
+            PropEmber = Shader.PropertyToID("_Ember");
+            PropChar = Shader.PropertyToID("_Char");
+            PropShellCount = Shader.PropertyToID("_ShellCount");
+            PropFurLength = Shader.PropertyToID("_FurLength");
+            PropColorA = Shader.PropertyToID("_ColorA");
+            PropColorB = Shader.PropertyToID("_ColorB");
+            PropStripeStrength = Shader.PropertyToID("_StripeStrength");
+
+            PropSurface = Shader.PropertyToID("_Surface");
+            PropBlend = Shader.PropertyToID("_Blend");
+            PropSrcBlend = Shader.PropertyToID("_SrcBlend");
+            PropDstBlend = Shader.PropertyToID("_DstBlend");
+            PropSrcBlendAlpha = Shader.PropertyToID("_SrcBlendAlpha");
+            PropDstBlendAlpha = Shader.PropertyToID("_DstBlendAlpha");
+            PropZWrite = Shader.PropertyToID("_ZWrite");
+            PropCull = Shader.PropertyToID("_Cull");
+            PropCullMode = Shader.PropertyToID("_CullMode");
+            PropCullModeForward = Shader.PropertyToID("_CullModeForward");
+            PropAlphaClip = Shader.PropertyToID("_AlphaClip");
+        }
     }
 
     /// <summary>
@@ -101,6 +166,8 @@ namespace Nyangrak
         public const string UiIconsPrefix = "UI/Icons/";
         public const string UiPortraitsPrefix = "UI/Portraits/";
         public const string KoreanFontPath = "Fonts/NyangrakKorean";
+        public const string LegacyFallbackFontName = "LegacyRuntime.ttf";
+        public const string OsFallbackFontArial = "Arial";
 
         public const string InputActionsAssetPath = "Data/NyangrakInput";
         public const string ShopCatalogAssetPath = "Data/ShopCatalog";
@@ -138,6 +205,8 @@ namespace Nyangrak
         public static readonly Color HitRed = new Color(1f, 0.30f, 0.20f);
         public static readonly Color HealGreen = new Color(0.30f, 1f, 0.42f);
         public static readonly Color DustBeige = new Color(0.72f, 0.66f, 0.55f);
+        public static readonly Color WarmGold = new Color(1f, 0.86f, 0.25f);
+        public static readonly Color CapGold = new Color(1f, 0.90f, 0.22f);
     }
 
     /// <summary>
@@ -147,6 +216,8 @@ namespace Nyangrak
     public static class NyangrakGameplayRules
     {
         public const int DefaultTotalZones = 5;
+        public const int DefaultShopZoneNumber = 2;
+        public const int DefaultCapDropValue = 10;
 
         // 상점 기본 가격 및 효과
         public const int DefaultPollockPrice = 10;
@@ -166,6 +237,8 @@ namespace Nyangrak
         public const float MaxComboBonus = 0.25f;
 
         // 단축키 표시 라벨 (UI 안내와 실제 입력 동기화용)
+        public const string KeyLabelAttack = "LMB";
+        public const string KeyLabelHeavyKick = "RMB";
         public const string KeyLabelShop = "G";
         public const string KeyLabelTuna = "1";
         public const string KeyLabelUltimate = "F";
@@ -177,6 +250,22 @@ namespace Nyangrak
         public const string KeyLabelDodge = "Shift";
         public const string KeyLabelJump = "Space";
         public const string KeyLabelPause = "ESC";
+        public const string KeyLabelConfirm = "Enter";
+
+        public static int GetPollockDamageBonusPercent(float multiplier)
+        {
+            return Mathf.Max(0, Mathf.RoundToInt((multiplier - 1f) * 100f));
+        }
+
+        public static int GetTunaHealPercent(float healRatio)
+        {
+            return Mathf.RoundToInt(Mathf.Clamp01(healRatio) * 100f);
+        }
+
+        public static int GetComboTierThreshold(int tier)
+        {
+            return Mathf.Max(1, tier) * ComboTierStep;
+        }
 
         /// <summary>
         /// 현재 콤보 수에 따른 데미지 배율. PlayerCombat과 HUDController가 함께 사용한다.

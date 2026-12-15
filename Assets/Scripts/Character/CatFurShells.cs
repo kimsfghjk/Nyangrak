@@ -15,9 +15,10 @@ namespace Nyangrak
         [SerializeField] private int shellCount = 10;
         [SerializeField] private float furLength = 0.0052f;
         [SerializeField] private float maxDistance = 40f;
-
-        /// <summary>Beyond this distance shell overdraw is halved (still close enough to read as fluff).</summary>
-        private const float HalfShellDistance = 18f;
+        [Tooltip("셸 드로우 거리 상한(에셋에 저장된 maxDistance를 이 값 이하로 제한).")]
+        [SerializeField] private float maxAllowedDistance = 40f;
+        [Tooltip("이 거리(월드 단위)를 넘으면 오버드로를 줄이기 위해 셸 수를 절반으로 낮춘다.")]
+        [SerializeField] private float halfShellDistance = 18f;
 
         private SkinnedMeshRenderer _skinnedHead;
         private readonly List<(MeshRenderer rend, MeshFilter filter)> _bodyParts = new List<(MeshRenderer, MeshFilter)>();
@@ -32,7 +33,7 @@ namespace Nyangrak
         {
             // Existing scenes serialized the old 75m reach; cap the shell draw distance to alley scale
             // so distant cats cost nothing.
-            maxDistance = Mathf.Min(maxDistance, 40f);
+            maxDistance = Mathf.Min(maxDistance, Mathf.Max(0f, maxAllowedDistance));
 
             _bodyParts.Clear();
             foreach (var r in GetComponentsInChildren<SkinnedMeshRenderer>(true))
@@ -103,7 +104,7 @@ namespace Nyangrak
                 return;
 
             // Distant cats keep the silhouette but halve the shell count to cut fragment overdraw.
-            int activeShells = distSqr > HalfShellDistance * HalfShellDistance
+            int activeShells = distSqr > halfShellDistance * halfShellDistance
                 ? Mathf.Max(1, _matrices.Length / 2)
                 : _matrices.Length;
 
@@ -117,12 +118,17 @@ namespace Nyangrak
                     _skinnedHead.BakeMesh(_baked, false);
                     float scaledLen = furLength * Mathf.Max(0.1f, _skinnedHead.transform.lossyScale.x);
 
+                    // Fur shell extrusion pushes geometry past the base mesh bounds; expand the culling
+                    // bounds so shells are never frustum-culled at screen edges.
+                    Bounds headBounds = _skinnedHead.bounds;
+                    headBounds.Expand(Mathf.Max(0f, scaledLen) * 2.5f);
+
                     var rp = new RenderParams(shellMat)
                     {
                         shadowCastingMode = ShadowCastingMode.Off,
                         receiveShadows = true,
                         layer = _skinnedHead.gameObject.layer,
-                        worldBounds = _skinnedHead.bounds
+                        worldBounds = headBounds
                     };
 
                     Transform bt = _skinnedHead.transform;
@@ -155,12 +161,15 @@ namespace Nyangrak
                 // Body parts are authored in 1.0m scale (~3.55x bigger than Kitty bind space), so match visual fur length!
                 float bodyFurLen = furLength * NyangrakShaders.BodyToKittyHeadScale;
 
+                Bounds bodyBounds = mr.bounds;
+                bodyBounds.Expand(Mathf.Max(0f, bodyFurLen) * 2.5f);
+
                 var rp = new RenderParams(shellMat)
                 {
                     shadowCastingMode = ShadowCastingMode.Off,
                     receiveShadows = true,
                     layer = mr.gameObject.layer,
-                    worldBounds = mr.bounds
+                    worldBounds = bodyBounds
                 };
 
                 Matrix4x4 mat = mr.transform.localToWorldMatrix;

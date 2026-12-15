@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 namespace Nyangrak
@@ -24,7 +25,35 @@ namespace Nyangrak
         public float statsCountUpDuration = 0.9f;
 
         private GameManager _gm;
+        private GameManager _subscribedGm;
         private bool _subscribed;
+        private int _lastStartFrame = -1;
+        private int _lastRestartFrame = -1;
+
+        private Text _titleGenreSubText;
+        private Text _titleTipText;
+        private Text _victorySubtitleText;
+        private Text _gameOverAdviceText;
+
+        private sealed class KeycapChip
+        {
+            public Image icon;
+            public Text label;
+            public string iconAction;
+            public string fallbackIcon;
+        }
+
+        private static readonly string[] TitleKeycapActions =
+        {
+            "Attack", "HeavyKick", "Jump", "Dodge", "SkillFlurry", "SkillParry"
+        };
+
+        private static readonly string[] TitleKeycapFallbackIcons =
+        {
+            "key_lmb", "key_rmb", "key_space", "key_shift", "key_q", "key_c"
+        };
+
+        private readonly KeycapChip[] _titleKeycapChips = new KeycapChip[TitleKeycapActions.Length];
 
         private NyangrakUIKit.UIPanelTarget _titleTarget;
         private NyangrakUIKit.UIPanelTarget _victoryTarget;
@@ -83,6 +112,8 @@ namespace Nyangrak
             RegisterButtonListeners();
 
             Subscribe();
+            // Start 시점에 한 번 더 구간 수/보스 이름을 최신 상태로 갱신한다.
+            RefreshTitleScreenText();
 
             if (_gm != null)
             {
@@ -94,6 +125,7 @@ namespace Nyangrak
                 _titleTarget.Set(true);
                 _victoryTarget.Set(false);
                 _gameOverTarget.Set(false);
+                SelectPrimaryButton(startButton);
             }
         }
 
@@ -121,6 +153,7 @@ namespace Nyangrak
         private void OnEnable()
         {
             Subscribe();
+            if (_gm != null) ApplyState(_gm.CurrentState);
         }
 
         private void OnDisable()
@@ -182,25 +215,29 @@ namespace Nyangrak
 
         private void Subscribe()
         {
-            if (_subscribed) return;
-
             if (_gm == null) _gm = GameManager.Instance;
             if (_gm == null) return;
 
+            if (_subscribed && _subscribedGm == _gm) return;
+            if (_subscribed) Unsubscribe();
+
             _gm.OnStateChanged += ApplyState;
             _subscribed = true;
+            _subscribedGm = _gm;
         }
 
         private void Unsubscribe()
         {
             if (!_subscribed) return;
 
-            if (_gm != null)
+            GameManager target = _subscribedGm != null ? _subscribedGm : _gm;
+            if (target != null)
             {
-                _gm.OnStateChanged -= ApplyState;
+                target.OnStateChanged -= ApplyState;
             }
 
             _subscribed = false;
+            _subscribedGm = null;
         }
 
         // ──────────────────────────────────────────────
@@ -213,15 +250,44 @@ namespace Nyangrak
             _victoryTarget.Set(state == GameState.Victory);
             _gameOverTarget.Set(state == GameState.GameOver);
 
-            if (state == GameState.Victory)
+            if (state == GameState.Title)
+            {
+                RefreshTitleScreenText();
+                SelectPrimaryButton(startButton);
+            }
+            else if (state == GameState.Victory)
             {
                 PrepareVictoryStats();
+                SelectPrimaryButton(victoryRestartButton);
             }
-
-            if (state == GameState.GameOver)
+            else if (state == GameState.GameOver)
             {
+                RefreshGameOverAdvice();
                 _gameOverPop = 0f;
+                SelectPrimaryButton(gameOverRestartButton);
             }
+            else
+            {
+                ClearSelectionIfOwned();
+            }
+        }
+
+        private static void SelectPrimaryButton(Button button)
+        {
+            if (EventSystem.current == null || button == null) return;
+            if (!button.interactable || !button.gameObject.activeInHierarchy) return;
+            EventSystem.current.SetSelectedGameObject(button.gameObject);
+        }
+
+        private void ClearSelectionIfOwned()
+        {
+            if (EventSystem.current == null) return;
+            GameObject selected = EventSystem.current.currentSelectedGameObject;
+            if (selected == null) return;
+            bool owned = (startButton != null && selected == startButton.gameObject)
+                || (victoryRestartButton != null && selected == victoryRestartButton.gameObject)
+                || (gameOverRestartButton != null && selected == gameOverRestartButton.gameObject);
+            if (owned) EventSystem.current.SetSelectedGameObject(null);
         }
 
         // ──────────────────────────────────────────────
@@ -234,6 +300,75 @@ namespace Nyangrak
             return GameManager.Instance != null
                 ? GameManager.Instance.TotalZones
                 : NyangrakGameplayRules.DefaultTotalZones;
+        }
+
+        /// <summary>보스 이름 단일 진실원: 활성 보스 → CampaignBalanceAsset → 일반 호칭 폴백.</summary>
+        private static string GetBossDisplayName()
+        {
+            GameManager gm = GameManager.Instance;
+            BossAI boss = gm != null ? (gm.boss != null ? gm.boss : gm.ActiveBoss) : null;
+            if (boss != null && !string.IsNullOrEmpty(boss.bossName))
+            {
+                return boss.bossName;
+            }
+
+            CampaignBalanceAsset balance = CampaignBalanceAsset.Load();
+            if (balance != null && balance.finalBossDtungho != null && !string.IsNullOrEmpty(balance.finalBossDtungho.bossName))
+            {
+                return balance.finalBossDtungho.bossName;
+            }
+
+            return "골목대장";
+        }
+
+        private static string GetShopItemDisplayName(ShopItemId id, string fallback)
+        {
+            ShopCatalogAsset catalog = ShopCatalogAsset.Load();
+            if (catalog != null)
+            {
+                ShopItemDefinition item = catalog.GetItem(id);
+                if (item != null && !string.IsNullOrEmpty(item.displayName)) return item.displayName;
+            }
+            return fallback;
+        }
+
+        private static string BuildTitleGenreSubText()
+        {
+            return $"3D 뒷골목 {GetTotalZones()}구간 쿵푸 액션 · 2단 점프 & 벽달리기";
+        }
+
+        private static string BuildTitleTipText()
+        {
+            return $"<color=#FFD42B>TIP</color> // 2단 점프와 벽 달리기로 실외기 위 황금 병뚜껑을 챙기고, {GetTotalZones()}구간 {GetBossDisplayName()}까지 돌파하라!";
+        }
+
+        private static string BuildVictorySubtitleText()
+        {
+            return $"{GetBossDisplayName()}가 백기를 들고 항복했다! 실외기 뒷골목은 이제 나비의 것!";
+        }
+
+        private static string BuildGameOverAdviceText()
+        {
+            string weaponName = GetShopItemDisplayName(ShopItemId.PollockWeapon, "무기");
+            string healItemName = GetShopItemDisplayName(ShopItemId.TunaCan, "회복 아이템");
+            return $"양말이 암시장에서 {weaponName}와 {healItemName}을 챙겨 다시 도전하자!";
+        }
+
+        private void RefreshTitleScreenText()
+        {
+            RefreshTitleKeycaps();
+            if (_titleGenreSubText != null) _titleGenreSubText.text = BuildTitleGenreSubText();
+            if (_titleTipText != null) _titleTipText.text = BuildTitleTipText();
+        }
+
+        private void RefreshVictorySubtitle()
+        {
+            if (_victorySubtitleText != null) _victorySubtitleText.text = BuildVictorySubtitleText();
+        }
+
+        private void RefreshGameOverAdvice()
+        {
+            if (_gameOverAdviceText != null) _gameOverAdviceText.text = BuildGameOverAdviceText();
         }
 
         private void BuildNeoSeoulScreens()
@@ -321,10 +456,10 @@ namespace Nyangrak
                 15, FontStyle.Bold, NyangrakUIKit.HazardYellow, TextAnchor.MiddleCenter, false, false);
             NyangrakUIKit.StretchFull(genreText.rectTransform, 14f, 2f, 14f, 2f);
 
-            Text genreSub = NyangrakUIKit.CreateComicText(
-                badgeRow, "GenreSub", $"3D 뒷골목 {GetTotalZones()}구간 쿵푸 액션 · 2단 점프 & 벽달리기",
+            _titleGenreSubText = NyangrakUIKit.CreateComicText(
+                badgeRow, "GenreSub", BuildTitleGenreSubText(),
                 14, FontStyle.Normal, NyangrakUIKit.MutedInk, TextAnchor.MiddleLeft, false, true);
-            SetLeftTop(genreSub.rectTransform, 146f, -62f, 500f, 26f);
+            SetLeftTop(_titleGenreSubText.rectTransform, 146f, -62f, 500f, 26f);
 
             // ── 히어로 타이틀: 거대 냥락 + 테이프 배너 ──
             RectTransform heroBlock = CreateTopRow(content, "HeroTitleBlock", 170f, 256f);
@@ -394,16 +529,15 @@ namespace Nyangrak
                 -0.06f, 2.5f, new Vector2(4f, -4f), false,
                 out _, out _);
             SetLeftTop(tip, 0f, -808f, 646f, 56f);
-            Text tipText = NyangrakUIKit.CreateComicText(
-                tip, "Label",
-                $"<color=#FFD42B>TIP</color> // 2단 점프와 벽 달리기로 실외기 위 황금 병뚜껑을 챙기고, {GetTotalZones()}구간 뚱호까지 돌파하라!",
+            _titleTipText = NyangrakUIKit.CreateComicText(
+                tip, "Label", BuildTitleTipText(),
                 15, FontStyle.Bold, NyangrakUIKit.MutedInk, TextAnchor.MiddleLeft, false, false);
-            NyangrakUIKit.StretchFull(tipText.rectTransform, 18f, 4f, 18f, 4f);
-            tipText.horizontalOverflow = HorizontalWrapMode.Wrap;
-            tipText.verticalOverflow = VerticalWrapMode.Truncate;
-            tipText.resizeTextForBestFit = true;
-            tipText.resizeTextMinSize = 10;
-            tipText.resizeTextMaxSize = 15;
+            NyangrakUIKit.StretchFull(_titleTipText.rectTransform, 18f, 4f, 18f, 4f);
+            _titleTipText.horizontalOverflow = HorizontalWrapMode.Wrap;
+            _titleTipText.verticalOverflow = VerticalWrapMode.Truncate;
+            _titleTipText.resizeTextForBestFit = true;
+            _titleTipText.resizeTextMinSize = 10;
+            _titleTipText.resizeTextMaxSize = 15;
 
             // ── 제작자 크레딧 배지 (패널 우하단) ──
             // 학번·이름 문구는 NyangrakCredits 단일 진실원에서만 가져온다. (하드코딩 금지)
@@ -431,33 +565,9 @@ namespace Nyangrak
 
         private void BuildKeycapGrid(RectTransform grid)
         {
-            // 조작 안내 키 라벨은 InputActionAsset의 현재 바인딩 표시 문자열을 따라가고,
-            // 에셋 조회 실패 시 NyangrakGameplayRules.KeyLabel* 상수로 폴백한다.
-            string jumpLabel = NyangrakInput.GetDisplayLabel("Jump", NyangrakGameplayRules.KeyLabelJump);
-            string dodgeLabel = NyangrakInput.GetDisplayLabel("Dodge", NyangrakGameplayRules.KeyLabelDodge);
-            string flurryLabel = NyangrakInput.GetDisplayLabel("SkillFlurry", NyangrakGameplayRules.KeyLabelFlurry);
-            string laserLabel = NyangrakInput.GetDisplayLabel("SkillLaser", NyangrakGameplayRules.KeyLabelLaser);
-            string slamLabel = NyangrakInput.GetDisplayLabel("SkillSlam", NyangrakGameplayRules.KeyLabelSlam);
-            string parryLabel = NyangrakInput.GetDisplayLabel("SkillParry", NyangrakGameplayRules.KeyLabelParry);
-            string hurricaneLabel = NyangrakInput.GetDisplayLabel("SkillHurricane", NyangrakGameplayRules.KeyLabelHurricane);
-            string ultimateLabel = NyangrakInput.GetDisplayLabel("SkillUltimate", NyangrakGameplayRules.KeyLabelUltimate);
-
-            string[] icons =
-            {
-                "key_lmb", "key_rmb", "key_space",
-                "key_shift", "key_q", "key_c"
-            };
-            string[] labels =
-            {
-                "좌클릭 : 냥권 4연타 (선풍각→촌경)",
-                "우클릭 : 학권 비각 / 연계 쓸기",
-                $"{jumpLabel} : 2단 점프 · 벽 달리기 · 벽 점프",
-                $"{dodgeLabel} : 저스트 회피 (슬로우 반격)",
-                $"{flurryLabel}·{laserLabel}·{slamLabel} : 난무 · 레이저 · 배치기",
-                $"{parryLabel}·{hurricaneLabel}·{ultimateLabel} : 태극반격 · 용권각 · 냥떼습격"
-            };
-
-            for (int i = 0; i < labels.Length; i++)
+            // 조작 안내 키 라벨/아이콘은 InputActionAsset의 현재 바인딩을 따라가며,
+            // 타이틀이 활성화될 때마다 RefreshTitleKeycaps()로 다시 동기화한다.
+            for (int i = 0; i < _titleKeycapChips.Length; i++)
             {
                 int col = i % 2;
                 int row = i / 2;
@@ -472,11 +582,13 @@ namespace Nyangrak
                 chip.pivot = new Vector2(0.5f, 0.5f);
                 chip.anchoredPosition = new Vector2(col * 326f + 155f, -(row * 52f + 21f));
 
-                Image keyIcon = AddIcon(chip, "KeyIcon", icons[i], 26f, NyangrakUIKit.PaperCream);
+                string action = TitleKeycapActions[i];
+                string fallbackIcon = TitleKeycapFallbackIcons[i];
+                Image keyIcon = AddIcon(chip, "KeyIcon", NyangrakInput.GetKeyIconName(action, fallbackIcon), 26f, NyangrakUIKit.PaperCream);
                 SetLeftMiddle(keyIcon.rectTransform, 10f, 0f, 26f, 26f);
 
                 Text chipLabel = NyangrakUIKit.CreateComicText(
-                    chip, "Label", labels[i], 14, FontStyle.Bold,
+                    chip, "Label", string.Empty, 14, FontStyle.Bold,
                     NyangrakUIKit.PaperCream, TextAnchor.MiddleLeft, false, true);
                 RectTransform labelRt = chipLabel.rectTransform;
                 labelRt.anchorMin = Vector2.zero;
@@ -484,6 +596,53 @@ namespace Nyangrak
                 labelRt.pivot = new Vector2(0.5f, 0.5f);
                 labelRt.offsetMin = new Vector2(44f, 2f);
                 labelRt.offsetMax = new Vector2(-8f, -2f);
+
+                _titleKeycapChips[i] = new KeycapChip
+                {
+                    icon = keyIcon,
+                    label = chipLabel,
+                    iconAction = action,
+                    fallbackIcon = fallbackIcon
+                };
+            }
+
+            RefreshTitleKeycaps();
+        }
+
+        private void RefreshTitleKeycaps()
+        {
+            string attackLabel = NyangrakInput.GetDisplayLabel("Attack", NyangrakGameplayRules.KeyLabelAttack);
+            string heavyKickLabel = NyangrakInput.GetDisplayLabel("HeavyKick", NyangrakGameplayRules.KeyLabelHeavyKick);
+            string jumpLabel = NyangrakInput.GetDisplayLabel("Jump", NyangrakGameplayRules.KeyLabelJump);
+            string dodgeLabel = NyangrakInput.GetDisplayLabel("Dodge", NyangrakGameplayRules.KeyLabelDodge);
+            string flurryLabel = NyangrakInput.GetDisplayLabel("SkillFlurry", NyangrakGameplayRules.KeyLabelFlurry);
+            string laserLabel = NyangrakInput.GetDisplayLabel("SkillLaser", NyangrakGameplayRules.KeyLabelLaser);
+            string slamLabel = NyangrakInput.GetDisplayLabel("SkillSlam", NyangrakGameplayRules.KeyLabelSlam);
+            string parryLabel = NyangrakInput.GetDisplayLabel("SkillParry", NyangrakGameplayRules.KeyLabelParry);
+            string hurricaneLabel = NyangrakInput.GetDisplayLabel("SkillHurricane", NyangrakGameplayRules.KeyLabelHurricane);
+            string ultimateLabel = NyangrakInput.GetDisplayLabel("SkillUltimate", NyangrakGameplayRules.KeyLabelUltimate);
+
+            string[] labels =
+            {
+                $"{attackLabel} : 냥권 4연타 (선풍각→촌경)",
+                $"{heavyKickLabel} : 학권 비각 / 연계 쓸기",
+                $"{jumpLabel} : 2단 점프 · 벽 달리기 · 벽 점프",
+                $"{dodgeLabel} : 저스트 회피 (슬로우 반격)",
+                $"{flurryLabel}·{laserLabel}·{slamLabel} : 난무 · 레이저 · 배치기",
+                $"{parryLabel}·{hurricaneLabel}·{ultimateLabel} : 태극반격 · 용권각 · 냥떼습격"
+            };
+
+            for (int i = 0; i < _titleKeycapChips.Length && i < labels.Length; i++)
+            {
+                KeycapChip chip = _titleKeycapChips[i];
+                if (chip == null) continue;
+                if (chip.label != null) chip.label.text = labels[i];
+                if (chip.icon != null)
+                {
+                    string iconName = NyangrakInput.GetKeyIconName(chip.iconAction, chip.fallbackIcon);
+                    Sprite sprite = NyangrakUIKit.LoadIcon(iconName);
+                    if (sprite != null) chip.icon.sprite = sprite;
+                }
             }
         }
 
@@ -559,10 +718,10 @@ namespace Nyangrak
             SetLeftTop(headline.rectTransform, 0f, -46f, 1040f, 64f);
             ThickenOutline(headline, 2.6f);
 
-            Text subtitle = NyangrakUIKit.CreateComicText(
-                content, "Subtitle", "뚱호가 백기를 들고 항복했다! 실외기 뒷골목은 이제 나비의 것!",
+            _victorySubtitleText = NyangrakUIKit.CreateComicText(
+                content, "Subtitle", BuildVictorySubtitleText(),
                 20, FontStyle.Normal, NyangrakUIKit.PaperCream, TextAnchor.MiddleLeft, false, true);
-            SetLeftTop(subtitle.rectTransform, 2f, -118f, 1080f, 30f);
+            SetLeftTop(_victorySubtitleText.rectTransform, 2f, -118f, 1080f, 30f);
 
             RectTransform statRow = NyangrakUIKit.CreateRect(content, "StatRow");
             statRow.anchorMin = new Vector2(0f, 1f);
@@ -720,10 +879,10 @@ namespace Nyangrak
             SetLeftTop(headline.rectTransform, 0f, -76f, 900f, 68f);
             ThickenOutline(headline, 2.6f);
 
-            Text advice = NyangrakUIKit.CreateComicText(
-                content, "Advice", "양말이 암시장에서 북어포 몽둥이와 참치캔을 챙겨 다시 도전하자!",
+            _gameOverAdviceText = NyangrakUIKit.CreateComicText(
+                content, "Advice", BuildGameOverAdviceText(),
                 20, FontStyle.Normal, NyangrakUIKit.PaperCream, TextAnchor.MiddleLeft, false, true);
-            SetLeftTop(advice.rectTransform, 2f, -150f, 960f, 30f);
+            SetLeftTop(_gameOverAdviceText.rectTransform, 2f, -150f, 960f, 30f);
 
             Button retry = NyangrakUIKit.CreateComicButton(
                 content, "Btn_Retry", new Vector2(320f, 74f),
@@ -921,6 +1080,7 @@ namespace Nyangrak
         private void PrepareVictoryStats()
         {
             if (_gm == null) _gm = GameManager.Instance;
+            RefreshVictorySubtitle();
 
             _victoryTime = _gm != null ? _gm.ElapsedPlayTime : 0f;
             _victoryCaps = _gm != null ? _gm.BottleCaps : 0;
@@ -937,15 +1097,19 @@ namespace Nyangrak
 
         private void Update()
         {
-            // GameManager가 늦게 생성되는 경우 재시도.
-            if (_gm == null)
+            // GameManager가 늦게 생성되거나 교체된 경우 재구독 및 상태 재적용.
+            GameManager currentGm = GameManager.Instance;
+            if (currentGm != null && _gm != currentGm)
             {
-                _gm = GameManager.Instance;
-                if (_gm != null)
-                {
-                    Subscribe();
-                    ApplyState(_gm.CurrentState);
-                }
+                _gm = currentGm;
+                Subscribe();
+                ApplyState(_gm.CurrentState);
+            }
+
+            // 키보드/게임패드 UI Submit으로 활성 화면의 메인 버튼을 바로 실행한다.
+            if (NyangrakInput.UiSubmitPressed)
+            {
+                HandleSubmitPressed();
             }
 
             // 해상도/종횡비 변경 감지 (OnRectTransformDimensionsChange가 누락되는 경우 대비)
@@ -1081,8 +1245,28 @@ namespace Nyangrak
         // 버튼 콜백
         // ──────────────────────────────────────────────
 
+        private void HandleSubmitPressed()
+        {
+            if (_titleTarget != null && _titleTarget.IsVisible)
+            {
+                OnStartClicked();
+            }
+            else if (_victoryTarget != null && _victoryTarget.IsVisible)
+            {
+                OnRestartClicked();
+            }
+            else if (_gameOverTarget != null && _gameOverTarget.IsVisible)
+            {
+                OnRestartClicked();
+            }
+        }
+
         private void OnStartClicked()
         {
+            // EventSystem Submit와 NyangrakInput UI Submit이 같은 프레임에 겹쳐도 1회만 처리한다.
+            if (Time.frameCount == _lastStartFrame) return;
+            _lastStartFrame = Time.frameCount;
+
             if (_gm == null) _gm = GameManager.Instance;
             if (_gm == null)
             {
@@ -1095,6 +1279,9 @@ namespace Nyangrak
 
         private void OnRestartClicked()
         {
+            if (Time.frameCount == _lastRestartFrame) return;
+            _lastRestartFrame = Time.frameCount;
+
             if (_gm == null) _gm = GameManager.Instance;
             if (_gm == null)
             {

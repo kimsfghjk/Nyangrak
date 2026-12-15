@@ -37,13 +37,13 @@ namespace Nyangrak
             if (explicitBar is IWorldHealthBar directExplicit)
                 return new WorldHealthBarBridge(directExplicit);
 
-            // 2. 소유 오브젝트(비활성 자식 포함)에서 계약을 구현하는 컴포넌트를 찾는다.
-            //    이름 문자열 비교가 아닌 정적 타입 검사만 사용한다.
+            // 2. 소유 오브젝트(자기 자신 + 비활성 자식 포함)에서 계약을 구현하는 컴포넌트를 찾는다.
+            //    같은 GameObject의 별도 WorldHealthBar 컴포넌트도 포함되며, 이름 문자열 비교가 아닌 정적 타입 검사만 사용한다.
             if (owner != null)
             {
                 foreach (MonoBehaviour mb in owner.GetComponentsInChildren<MonoBehaviour>(true))
                 {
-                    if (mb == null || mb == owner) continue;
+                    if (mb == null) continue;
                     if (mb is IWorldHealthBar found)
                         return new WorldHealthBarBridge(found);
                 }

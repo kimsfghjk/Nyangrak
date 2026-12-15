@@ -36,6 +36,27 @@ namespace Nyangrak
         [Tooltip("참치캔 사용 시 최대 체력 기준 회복 비율.")]
         [SerializeField] private float tunaHealRatio = NyangrakGameplayRules.DefaultTunaHealRatio;
 
+        [Header("Shop / Banner / Cinematic Timing")]
+        [Tooltip("바리케이드 돌파 배너에 표시할 다음 구간 번호.")]
+        [SerializeField] private int shopZoneNumber = NyangrakGameplayRules.DefaultShopZoneNumber;
+        [SerializeField] private float defaultBannerDuration = 2.5f;
+        [SerializeField] private float startBannerDuration = 3.2f;
+        [SerializeField] private float zoneUnlockBannerDuration = 3.5f;
+        [SerializeField] private float bossIntroBannerDuration = 3.0f;
+        [SerializeField] private float miniBossIntroBannerDuration = 2.8f;
+        [SerializeField] private float miniBossIntroWait = 1.35f;
+        [SerializeField] private float bossIntroWait = 1.8f;
+        [Tooltip("승리 슬로모션 Time.timeScale 배율.")]
+        [SerializeField] private float victoryFreezeWait = 0.45f;
+        [SerializeField] private float victorySlowmoWait = 1.6f;
+        [SerializeField] private float victoryEndWait = 0.8f;
+        [SerializeField] private float gameOverWait = 1.5f;
+
+        public float TunaHealRatio => Mathf.Clamp01(tunaHealRatio);
+        public int TunaHealPercent => NyangrakGameplayRules.GetTunaHealPercent(tunaHealRatio);
+        public int StartingAllyCount => startingAllyCount;
+        public int StartingTunaCans => startingTunaCans;
+
         public GameState CurrentState { get; private set; } = GameState.Title;
         public GameState StateBeforePause { get; private set; } = GameState.Playing;
         public int LastShopClosedFrame { get; private set; } = -1;
@@ -110,6 +131,14 @@ namespace Nyangrak
             _triggeredMiniBosses.Clear();
             _activeEncounter = null;
 
+            // 캠페인 밸런스 에셋(단일 진실원)의 총 구간 수를 Awake에서 미리 반영한다.
+            // TitleAndEndingUI 등이 Awake에서 TotalZones를 읽어도 에셋 값이 즉시 보이게 한다.
+            CampaignBalanceAsset balance = CampaignBalanceAsset.Load();
+            if (balance != null && balance.totalZones > 0)
+            {
+                totalZones = Mathf.Max(totalZones, balance.totalZones);
+            }
+
             BottleCaps = startingBottleCaps;
             TunaCans = startingTunaCans;
             AllyCount = Mathf.Clamp(startingAllyCount, 1, MaxAllyCount);
@@ -139,21 +168,18 @@ namespace Nyangrak
                 if (boss == null) boss = FindAnyObjectByType<BossAI>();
             }
 
-            // 캠페인 밸런스 에셋(단일 진실원)의 총 구간 수를 반영한다.
-            // 씬에 배치된 구간 전투의 최대 zoneNumber가 더 크면 아래에서 그 값이 우선한다.
-            CampaignBalanceAsset balance = CampaignBalanceAsset.Load();
-            if (balance != null && balance.totalZones > 0)
-            {
-                totalZones = Mathf.Max(totalZones, balance.totalZones);
-            }
-
             // 씬에 배치된 구간 전투의 최대 zoneNumber를 반영해 총 구간 수를 보정한다.
+            int previousTotalZones = TotalZones;
             foreach (ZoneEncounter placedEncounter in FindObjectsByType<ZoneEncounter>())
             {
                 if (placedEncounter != null)
                 {
                     totalZones = Mathf.Max(totalZones, placedEncounter.zoneNumber);
                 }
+            }
+            if (TotalZones != previousTotalZones)
+            {
+                OnObjectiveChanged?.Invoke(CurrentObjectiveTitle, CurrentObjectiveDetail, CurrentZoneIndex, TotalZones);
             }
 
             SetState(GameState.Title);
@@ -318,12 +344,12 @@ namespace Nyangrak
 
                 if (initialEnemies > 0)
                 {
-                    ShowBanner($"{initialObjectiveTitle} — 적대 고양이 {initialEnemies}마리를 처치하라!", 3.2f);
+                    ShowBanner($"{initialObjectiveTitle} — 적대 고양이 {initialEnemies}마리를 처치하라!", startBannerDuration);
                     SetObjective(initialObjectiveTitle, $"적대 고양이 {initialEnemies}마리 처치", 1);
                 }
                 else
                 {
-                    ShowBanner($"{initialObjectiveTitle} — {initialObjectiveDetail}", 3.2f);
+                    ShowBanner($"{initialObjectiveTitle} — {initialObjectiveDetail}", startBannerDuration);
                     SetObjective(initialObjectiveTitle, initialObjectiveDetail, 1);
                 }
             }
@@ -352,7 +378,7 @@ namespace Nyangrak
 
         public void OpenShop()
         {
-            if (CurrentState != GameState.Playing) return;
+            if (CurrentState != GameState.Playing || Time.frameCount == LastShopClosedFrame) return;
             SetState(GameState.Shop);
             SetInteractPrompt(false);
         }
@@ -439,7 +465,10 @@ namespace Nyangrak
                 playerCombat.EquipPollockWeapon();
             }
             SoundManager.Instance?.PlayShopBuy();
-            ShowBanner($"북어포 몽둥이 장착! 평타 데미지 +{NyangrakGameplayRules.DefaultPollockDamageBonusPercent}% & 사거리 증가!", 2.5f);
+            int bonusPercent = playerCombat != null
+                ? playerCombat.PollockDamageBonusPercent
+                : NyangrakGameplayRules.DefaultPollockDamageBonusPercent;
+            ShowBanner($"북어포 몽둥이 장착! 평타 데미지 +{bonusPercent}% & 사거리 증가!", defaultBannerDuration);
             OnResourcesChanged?.Invoke();
             return true;
         }
@@ -451,7 +480,7 @@ namespace Nyangrak
 
             AllyCount = Mathf.Min(AllyCount + 1, MaxAllyCount);
             SoundManager.Instance?.PlayShopBuy();
-            ShowBanner($"부하 고양이 영입 완료! (냥떼 습격: {AllyCount}마리)", 2.5f);
+            ShowBanner($"부하 고양이 영입 완료! (냥떼 습격: {AllyCount}마리)", defaultBannerDuration);
             OnResourcesChanged?.Invoke();
             return true;
         }
@@ -463,7 +492,7 @@ namespace Nyangrak
             TunaCans++;
             SoundManager.Instance?.PlayShopBuy();
             string tunaLabel = NyangrakInput.GetDisplayLabel("UseTuna", NyangrakGameplayRules.KeyLabelTuna);
-            ShowBanner($"참치캔 구매 완료! (보유: {TunaCans}개, [{tunaLabel}]키로 사용)", 2.2f);
+            ShowBanner($"참치캔 구매 완료! (보유: {TunaCans}개, [{tunaLabel}]키로 사용)", defaultBannerDuration);
             OnResourcesChanged?.Invoke();
             return true;
         }
@@ -474,16 +503,16 @@ namespace Nyangrak
             if (TunaCans <= 0 || player == null || !player.IsAlive) return false;
             if (player.CurrentHP >= player.MaxHP - 0.1f)
             {
-                ShowBanner("체력이 이미 가득 차 있습니다!", 1.5f);
+                ShowBanner("체력이 이미 가득 차 있습니다!", defaultBannerDuration);
                 return false;
             }
 
             TunaCans--;
-            float healAmount = player.MaxHP * Mathf.Clamp01(tunaHealRatio);
+            float healAmount = player.MaxHP * TunaHealRatio;
             player.Heal(healAmount);
             SoundManager.Instance?.PlayHeal();
             VFXHelper.SpawnHealBurst(player.transform.position + Vector3.up * 1f);
-            VFXHelper.SpawnFloatingText(player.transform.position + Vector3.up * 2.2f, $"+{(int)healAmount} 참치캔!", new Color(0.3f, 1f, 0.45f));
+            VFXHelper.SpawnFloatingText(player.transform.position + Vector3.up * 2.2f, $"+{(int)healAmount} 참치캔!", NyangrakColors.HealGreen);
             OnResourcesChanged?.Invoke();
             return true;
         }
@@ -499,7 +528,7 @@ namespace Nyangrak
             int remaining = Mathf.Max(0, Zone1EnemiesTotal - Zone1EnemiesDefeated);
             if (remaining > 0)
             {
-                ShowBanner($"적대 고양이 처치! 남은 적: {remaining}마리", 2.0f);
+                ShowBanner($"적대 고양이 처치! 남은 적: {remaining}마리", defaultBannerDuration);
             }
             else if (!IsBarricadeOpen)
             {
@@ -508,7 +537,7 @@ namespace Nyangrak
                 {
                     zoneBarricade.OpenBarricade();
                 }
-                ShowBanner("길막 바리케이드 돌파! 2구간 양말이 암시장으로 전진하라!", 3.5f);
+                ShowBanner($"길막 바리케이드 돌파! {shopZoneNumber}구간 양말이 암시장으로 전진하라!", zoneUnlockBannerDuration);
                 SoundManager.Instance?.PlayZoneClear();
                 cameraController?.Shake(0.35f, 0.3f);
             }
@@ -557,7 +586,7 @@ namespace Nyangrak
         public void TriggerMiniBossIntro(BossAI miniBoss)
         {
             if (miniBoss == null || !miniBoss.IsAlive || _triggeredMiniBosses.Contains(miniBoss)) return;
-            if (CurrentState != GameState.Playing) return;
+            if (IsOutcomeLocked || CurrentState != GameState.Playing) return;
 
             _triggeredMiniBosses.Add(miniBoss);
             ActiveBoss = miniBoss;
@@ -574,11 +603,12 @@ namespace Nyangrak
             string banner = !string.IsNullOrEmpty(miniBoss.introBanner)
                 ? miniBoss.introBanner
                 : $"중간 보스 '{miniBoss.bossName}' 등장!!";
-            ShowBanner(banner, 2.8f);
+            ShowBanner(banner, miniBossIntroBannerDuration);
             SoundManager.Instance?.PlayBossRoar();
             cameraController?.Shake(0.32f, 0.28f);
 
-            yield return new WaitForSeconds(1.35f);
+            yield return new WaitForSeconds(miniBossIntroWait);
+            if (IsOutcomeLocked) yield break;
 
             if (CurrentState == GameState.BossIntro)
             {
@@ -597,12 +627,12 @@ namespace Nyangrak
             }
             IsBossFightActive = false;
             OnBossBarVisibilityChanged?.Invoke(false);
-            ShowBanner($"중간 보스 '{(miniBoss != null ? miniBoss.bossName : "행동대장")}' 격파!!", 3.0f);
+            ShowBanner($"중간 보스 '{(miniBoss != null ? miniBoss.bossName : "행동대장")}' 격파!!", bossIntroBannerDuration);
             SoundManager.Instance?.PlayHeavyImpact();
             cameraController?.Shake(0.38f, 0.30f);
         }
 
-        public void SpawnBottleCapDrop(Vector3 position, int capValue = 10)
+        public void SpawnBottleCapDrop(Vector3 position, int capValue = NyangrakGameplayRules.DefaultCapDropValue)
         {
             Vector3 spawnPos = position + Vector3.up * 0.6f;
             if (bottleCapTemplate != null)
@@ -646,11 +676,12 @@ namespace Nyangrak
 
         public void TriggerBossIntro(BossAI targetBoss)
         {
-            if (_bossIntroTriggered || CurrentState != GameState.Playing) return;
+            if (_bossIntroTriggered || IsOutcomeLocked || CurrentState != GameState.Playing) return;
             _bossIntroTriggered = true;
             boss = targetBoss;
             ActiveBoss = targetBoss;
-            SetObjective($"{TotalZones}구간: 골목대장 뚱호의 광장", "최종 보스 '골목대장 뚱호'를 격파하라!", TotalZones);
+            string bossName = targetBoss != null && !string.IsNullOrEmpty(targetBoss.bossName) ? targetBoss.bossName : "최종 보스";
+            SetObjective($"{TotalZones}구간: {bossName}의 광장", $"최종 보스 '{bossName}'를 격파하라!", TotalZones);
             StartCoroutine(BossIntroRoutine());
         }
 
@@ -664,14 +695,16 @@ namespace Nyangrak
                 NotifyBossHealthChanged(boss.bossName, boss.CurrentHP, boss.MaxHP, boss.IsPhase2);
             }
 
+            string bossName = boss != null && !string.IsNullOrEmpty(boss.bossName) ? boss.bossName : "최종 보스";
             string introBanner = boss != null ? boss.introBanner : null;
             ShowBanner(
-                !string.IsNullOrEmpty(introBanner) ? introBanner : "최종 보스 '골목대장 뚱호' 등장!! 골목대장 쟁탈전 시작!",
-                3.0f);
+                !string.IsNullOrEmpty(introBanner) ? introBanner : $"최종 보스 '{bossName}' 등장!! 골목대장 쟁탈전 시작!",
+                bossIntroBannerDuration);
             SoundManager.Instance?.PlayBossRoar();
             cameraController?.Shake(0.4f, 0.35f);
 
-            yield return new WaitForSeconds(1.8f);
+            yield return new WaitForSeconds(bossIntroWait);
+            if (IsOutcomeLocked) yield break;
 
             if (CurrentState == GameState.BossIntro)
             {
@@ -696,15 +729,16 @@ namespace Nyangrak
 
         private IEnumerator VictoryRoutine()
         {
-            ShowBanner("뚱호가 백기를 들었다!! 항복 선언!", 2.5f);
+            string bossName = boss != null && !string.IsNullOrEmpty(boss.bossName) ? boss.bossName : "보스";
+            ShowBanner($"{bossName}가 백기를 들었다!! 항복 선언!", defaultBannerDuration);
             SoundManager.Instance?.PlayVictory();
             cameraController?.Shake(0.5f, 0.4f);
 
-            RequestTimeScale(NyangrakTimeScaleKeys.Victory, 0.45f);
-            yield return new WaitForSecondsRealtime(1.6f);
+            RequestTimeScale(NyangrakTimeScaleKeys.Victory, victoryFreezeWait);
+            yield return new WaitForSecondsRealtime(victorySlowmoWait);
             ReleaseTimeScale(NyangrakTimeScaleKeys.Victory);
 
-            yield return new WaitForSeconds(0.8f);
+            yield return new WaitForSeconds(victoryEndWait);
             OnBossBarVisibilityChanged?.Invoke(false);
             SetState(GameState.Victory);
         }
@@ -718,14 +752,15 @@ namespace Nyangrak
 
         private IEnumerator GameOverRoutine()
         {
-            ShowBanner("나비가 쓰러졌다...", 2.0f);
+            ShowBanner("나비가 쓰러졌다...", defaultBannerDuration);
             SoundManager.Instance?.PlayGameOver();
-            yield return new WaitForSeconds(1.5f);
+            yield return new WaitForSeconds(gameOverWait);
             SetState(GameState.GameOver);
         }
 
-        public void ShowBanner(string message, float duration = 2.5f)
+        public void ShowBanner(string message, float duration = -1f)
         {
+            if (duration < 0f) duration = defaultBannerDuration;
             OnBannerMessage?.Invoke(message, duration);
         }
 

@@ -25,22 +25,26 @@ namespace Nyangrak.EditorTools
         private static readonly Dictionary<string, Func<MeshBuilder>> BuilderMap =
             new Dictionary<string, Func<MeshBuilder>>
             {
-                { "CatTorso", BuildCatTorsoMesh },
-                { "BossTorso", BuildBossTorsoMesh },
-                { "CatHead", BuildCatHeadMesh },
-                { "CatEar", BuildCatEarMesh },
-                { "CatLimb", BuildCatLimbMesh },
-                { "CatTail", BuildCatTailMesh },
                 { "PollockFish", BuildPollockFishMesh },
                 { "TrashBag", BuildTrashBagMesh },
                 { "TrafficCone", BuildTrafficConeMesh },
                 { "BottleCap", BuildBottleCapMesh },
-                { "Scarf", BuildScarfMesh },
-                { "TorusChain", BuildTorusChainMesh },
                 { "CatenaryCable", BuildCatenaryCableMesh },
                 { "WavyFlag", BuildWavyFlagMesh },
                 { "AcFanBlade", BuildAcFanBladeMesh }
             };
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetMeshCache()
+        {
+            MeshCache.Clear();
+        }
+
+        /// <summary>도메인 리로드 오프/씬 재빌드 시 이전 Mesh 참조가 남지 않도록 정적 캐시를 비운다.</summary>
+        public static void ClearCache()
+        {
+            MeshCache.Clear();
+        }
 
         // =====================================================================
         //  PUBLIC API
@@ -50,6 +54,7 @@ namespace Nyangrak.EditorTools
         public static void EnsureAllMeshes(bool forceRegenerate = false)
         {
             EnsureMeshFolder();
+            MeshCache.Clear();
 
             int rebuilt = 0;
             foreach (KeyValuePair<string, Func<MeshBuilder>> entry in BuilderMap)
@@ -70,18 +75,10 @@ namespace Nyangrak.EditorTools
             EnsureAllMeshes(true);
         }
 
-        public static Mesh GetCatTorsoMesh() { return GetOrCreate("CatTorso"); }
-        public static Mesh GetBossTorsoMesh() { return GetOrCreate("BossTorso"); }
-        public static Mesh GetCatHeadMesh() { return GetOrCreate("CatHead"); }
-        public static Mesh GetCatEarMesh() { return GetOrCreate("CatEar"); }
-        public static Mesh GetCatLimbMesh() { return GetOrCreate("CatLimb"); }
-        public static Mesh GetCatTailMesh() { return GetOrCreate("CatTail"); }
         public static Mesh GetPollockFishMesh() { return GetOrCreate("PollockFish"); }
         public static Mesh GetTrashBagMesh() { return GetOrCreate("TrashBag"); }
         public static Mesh GetTrafficConeMesh() { return GetOrCreate("TrafficCone"); }
         public static Mesh GetBottleCapMesh() { return GetOrCreate("BottleCap"); }
-        public static Mesh GetScarfMesh() { return GetOrCreate("Scarf"); }
-        public static Mesh GetTorusChainMesh() { return GetOrCreate("TorusChain"); }
         public static Mesh GetCatenaryCableMesh() { return GetOrCreate("CatenaryCable"); }
         public static Mesh GetWavyFlagMesh() { return GetOrCreate("WavyFlag"); }
         public static Mesh GetAcFanBladeMesh() { return GetOrCreate("AcFanBlade"); }
@@ -199,15 +196,6 @@ namespace Nyangrak.EditorTools
                 Tri(b, d, c, outward);
             }
 
-            public void CapRing(int ringBase, int segments, float y, float xc, float zc, bool pointUp, Vector3 hint)
-            {
-                int center = Add(new Vector3(xc, y, zc), new Vector2(0.5f, pointUp ? 1f : 0f));
-                for (int j = 0; j < segments; j++)
-                {
-                    Tri(center, ringBase + j, ringBase + j + 1, hint);
-                }
-            }
-
             public Mesh ToMesh(string name)
             {
                 Mesh draft = new Mesh { name = name };
@@ -226,6 +214,50 @@ namespace Nyangrak.EditorTools
                 smooth.RecalculateTangents();
                 UnityEngine.Object.DestroyImmediate(draft);
                 return smooth;
+            }
+
+            /// <summary>
+            /// 출력 버텍스 병합 키. 스무딩 노멀 클러스터는 위치 그룹(group) 기준으로 계산하지만,
+            /// 출력 버텍스는 양자화된 UV도 함께 구분해 라테/스윕 실린더의 UV 심(u=0 vs u=1)이
+            /// 서로 병합되어 텍스처가 뒤로 감기는 현상을 원천 차단한다.
+            /// </summary>
+            private readonly struct VertexMergeKey : IEquatable<VertexMergeKey>
+            {
+                public readonly int Group;
+                public readonly int Cluster;
+                public readonly int UQ;
+                public readonly int VQ;
+
+                public VertexMergeKey(int group, int cluster, int uq, int vq)
+                {
+                    Group = group;
+                    Cluster = cluster;
+                    UQ = uq;
+                    VQ = vq;
+                }
+
+                public bool Equals(VertexMergeKey other)
+                {
+                    return Group == other.Group && Cluster == other.Cluster &&
+                           UQ == other.UQ && VQ == other.VQ;
+                }
+
+                public override bool Equals(object obj)
+                {
+                    return obj is VertexMergeKey other && Equals(other);
+                }
+
+                public override int GetHashCode()
+                {
+                    unchecked
+                    {
+                        int hash = Group;
+                        hash = (hash * 397) ^ Cluster;
+                        hash = (hash * 397) ^ UQ;
+                        hash = (hash * 397) ^ VQ;
+                        return hash;
+                    }
+                }
             }
 
             /// <summary>
@@ -387,7 +419,7 @@ namespace Nyangrak.EditorTools
                 List<Vector3> outNormals = new List<Vector3>(vertexCount);
                 List<Vector2> outUvs = new List<Vector2>(vertexCount);
                 List<int> outTriangles = new List<int>(triangles.Length);
-                Dictionary<long, int> cornerMap = new Dictionary<long, int>(vertexCount);
+                Dictionary<VertexMergeKey, int> cornerMap = new Dictionary<VertexMergeKey, int>(vertexCount);
 
                 for (int f = 0; f < triangleCount; f++)
                 {
@@ -401,13 +433,18 @@ namespace Nyangrak.EditorTools
                             cluster = 0;
                         }
 
-                        long key = ((long)g << 32) ^ (uint)cluster;
+                        Vector2 uv = v < uvs.Length ? uvs[v] : Vector2.zero;
+                        VertexMergeKey key = new VertexMergeKey(
+                            g,
+                            cluster,
+                            Mathf.RoundToInt(uv.x * 1000f),
+                            Mathf.RoundToInt(uv.y * 1000f));
                         if (!cornerMap.TryGetValue(key, out int index))
                         {
                             index = outVertices.Count;
                             outVertices.Add(vertices[v]);
                             outNormals.Add(smoothNormals.Length > cluster ? smoothNormals[cluster] : Vector3.up);
-                            outUvs.Add(v < uvs.Length ? uvs[v] : Vector2.zero);
+                            outUvs.Add(uv);
                             cornerMap.Add(key, index);
                         }
                         outTriangles.Add(index);
@@ -449,16 +486,6 @@ namespace Nyangrak.EditorTools
             return t * t * (3f - 2f * t);
         }
 
-        private static Vector3 CatmullRom(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, float t)
-        {
-            float t2 = t * t;
-            float t3 = t2 * t;
-            return 0.5f * ((2f * p1) +
-                           (-p0 + p2) * t +
-                           (2f * p0 - 5f * p1 + 4f * p2 - p3) * t2 +
-                           (-p0 + 3f * p1 - 3f * p2 + p3) * t3);
-        }
-
         private static float CatmullRom(float p0, float p1, float p2, float p3, float t)
         {
             float t2 = t * t;
@@ -467,52 +494,6 @@ namespace Nyangrak.EditorTools
                            (-p0 + p2) * t +
                            (2f * p0 - 5f * p1 + 4f * p2 - p3) * t2 +
                            (-p0 + 3f * p1 - 3f * p2 + p3) * t3);
-        }
-
-        /// <summary>컨트롤 포인트를 지나는 부드러운 샘플 목록(구간당 subdiv개).</summary>
-        private static List<Vector3> SampleCurve(IList<Vector3> points, int subdivisionsPerSegment)
-        {
-            List<Vector3> result = new List<Vector3>();
-            int n = points.Count;
-            if (n < 2)
-            {
-                result.AddRange(points);
-                return result;
-            }
-
-            for (int i = 0; i < n - 1; i++)
-            {
-                Vector3 p0 = points[Mathf.Max(0, i - 1)];
-                Vector3 p1 = points[i];
-                Vector3 p2 = points[i + 1];
-                Vector3 p3 = points[Mathf.Min(n - 1, i + 2)];
-                int steps = Mathf.Max(1, subdivisionsPerSegment);
-                for (int s = 0; s < steps; s++)
-                {
-                    result.Add(CatmullRom(p0, p1, p2, p3, s / (float)steps));
-                }
-            }
-            result.Add(points[n - 1]);
-            return result;
-        }
-
-        /// <summary>키 배열을 t(0~1)로 부드럽게 보간한다.</summary>
-        private static float SampleKeys(IList<float> keys, float t)
-        {
-            if (keys.Count == 0)
-            {
-                return 0f;
-            }
-            if (keys.Count == 1)
-            {
-                return keys[0];
-            }
-
-            float f = Mathf.Clamp01(t) * (keys.Count - 1);
-            int i = Mathf.Min(keys.Count - 2, Mathf.FloorToInt(f));
-            float local = f - i;
-            local = local * local * (3f - 2f * local);
-            return Mathf.Lerp(keys[i], keys[i + 1], local);
         }
 
         // =====================================================================
@@ -850,131 +831,13 @@ namespace Nyangrak.EditorTools
                 previousBase = ringBase;
             }
 
-            Vector3 pole = center + axis * (axialRadius * 0.55f);
+            // 마지막 링은 각도 60°(Sin=0.866)에 있으므로, 폴을 반지름 1.0 지점에 두어
+            // 반구형 캡이 오목하게 꺼지지 않고 볼록한 돔으로 마무리되게 한다.
+            Vector3 pole = center + axis * axialRadius;
             int poleIndex = mb.Add(pole, new Vector2(0.5f, boundaryV + 0.1f));
             for (int j = 0; j < segments; j++)
             {
                 mb.Tri(poleIndex, previousBase + j, previousBase + j + 1, axis);
-            }
-        }
-
-        // =====================================================================
-        //  RING TUBE (closed necklaces / scarves)
-        // =====================================================================
-
-        private static void AddRingTube(
-            MeshBuilder mb,
-            Func<float, Vector3> path,
-            Func<float, Vector2> radii,
-            int majorSegments,
-            int tubeSegments)
-        {
-            int[] ringBase = new int[majorSegments];
-            for (int i = 0; i < majorSegments; i++)
-            {
-                float t = i / (float)majorSegments;
-                float theta = t * Mathf.PI * 2f;
-                Vector3 center = path(t);
-                Vector2 r = radii(t);
-                Vector3 radial = new Vector3(Mathf.Cos(theta), 0f, Mathf.Sin(theta));
-                ringBase[i] = mb.Positions.Count;
-                for (int j = 0; j < tubeSegments; j++)
-                {
-                    float phi = j / (float)tubeSegments * Mathf.PI * 2f;
-                    Vector3 p = center +
-                                radial * (r.x * Mathf.Cos(phi)) +
-                                Vector3.up * (r.y * Mathf.Sin(phi));
-                    mb.Add(p, new Vector2(i / (float)majorSegments, j / (float)tubeSegments));
-                }
-            }
-
-            for (int i = 0; i < majorSegments; i++)
-            {
-                int next = (i + 1) % majorSegments;
-                float midTheta = (i + 0.5f) / majorSegments * Mathf.PI * 2f;
-                Vector3 radial = new Vector3(Mathf.Cos(midTheta), 0f, Mathf.Sin(midTheta));
-                for (int j = 0; j < tubeSegments; j++)
-                {
-                    int j2 = (j + 1) % tubeSegments;
-                    float phi = (j + 0.5f) / tubeSegments * Mathf.PI * 2f;
-                    Vector3 hint = radial * Mathf.Cos(phi) + Vector3.up * Mathf.Sin(phi);
-                    mb.Quad(ringBase[i] + j, ringBase[next] + j, ringBase[i] + j2, ringBase[next] + j2, hint);
-                }
-            }
-        }
-
-        // =====================================================================
-        //  ELLIPSOID (knots, hubs, round details)
-        // =====================================================================
-
-        private static void AddEllipsoid(
-            MeshBuilder mb,
-            Vector3 center,
-            Vector3 radius,
-            int segments,
-            int rings,
-            Func<Vector3, Vector3> deform = null)
-        {
-            Vector3 topPoint = center + new Vector3(0f, radius.y, 0f);
-            Vector3 bottomPoint = center + new Vector3(0f, -radius.y, 0f);
-            if (deform != null)
-            {
-                topPoint = deform(topPoint);
-                bottomPoint = deform(bottomPoint);
-            }
-            int top = mb.Add(topPoint, new Vector2(0.5f, 1f));
-            int bottom = mb.Add(bottomPoint, new Vector2(0.5f, 0f));
-
-            int[] ringBase = new int[rings - 1];
-            for (int i = 1; i < rings; i++)
-            {
-                float phi = Mathf.PI * i / rings;
-                float sp = Mathf.Sin(phi);
-                float cp = Mathf.Cos(phi);
-                ringBase[i - 1] = mb.Positions.Count;
-                for (int j = 0; j <= segments; j++)
-                {
-                    float theta = j / (float)segments * Mathf.PI * 2f;
-                    Vector3 local = new Vector3(radius.x * sp * Mathf.Cos(theta),
-                                                radius.y * cp,
-                                                radius.z * sp * Mathf.Sin(theta));
-                    Vector3 p = center + local;
-                    if (deform != null)
-                    {
-                        p = deform(p);
-                    }
-                    Vector3 hint = local;
-                    hint.y *= Mathf.Max(0.2f, radius.x / Mathf.Max(0.001f, radius.y) * 0.35f);
-                    mb.Add(p, new Vector2(j / (float)segments, 1f - i / (float)rings));
-                }
-            }
-
-            for (int j = 0; j < segments; j++)
-            {
-                mb.Tri(top, ringBase[0] + j, ringBase[0] + j + 1, Vector3.up);
-            }
-
-            for (int i = 0; i < rings - 2; i++)
-            {
-                for (int j = 0; j < segments; j++)
-                {
-                    int a = ringBase[i] + j;
-                    int b = ringBase[i + 1] + j;
-                    int c = ringBase[i] + j + 1;
-                    int d = ringBase[i + 1] + j + 1;
-                    Vector3 hint = (mb.Positions[a] + mb.Positions[c] + mb.Positions[b] + mb.Positions[d]) * 0.25f - center;
-                    if (hint.sqrMagnitude < 1e-8f)
-                    {
-                        hint = Vector3.up;
-                    }
-                    mb.Quad(a, b, c, d, hint);
-                }
-            }
-
-            int lastRing = rings - 2;
-            for (int j = 0; j < segments; j++)
-            {
-                mb.Tri(bottom, ringBase[lastRing] + j, ringBase[lastRing] + j + 1, Vector3.down);
             }
         }
 
@@ -1427,31 +1290,6 @@ namespace Nyangrak.EditorTools
             _ = radius;
         }
 
-        /// <summary>모서리가 둥근 박스(받침대, 뚜껑 테두리 등).</summary>
-        private static void AddRoundedBox(MeshBuilder mb, Vector3 center, Vector3 size, float radius, int cornerSegments)
-        {
-            // 구(球)를 박스 크기로 늘리고 모서리 반경만 남기는 방식:
-            // superellipsoid 지수로 각진 정도를 조절한다.
-            const int seg = 24;
-            const int rings = 12;
-            Vector3 half = size * 0.5f;
-            // radius가 클수록 모서리가 둥글고(구에 가까움), 작을수록 각진 박스.
-            float sharp = Mathf.Lerp(12f, 2.2f, Mathf.Clamp01(radius / Mathf.Max(0.001f, Mathf.Min(half.x, half.z))));
-
-            Vector3 Deform(Vector3 p)
-            {
-                Vector3 local = p - center;
-                Vector3 n = new Vector3(local.x / half.x, local.y / half.y, local.z / half.z);
-                n = new Vector3(
-                    Mathf.Sign(n.x) * Mathf.Pow(Mathf.Abs(n.x), sharp * 0.5f),
-                    Mathf.Sign(n.y) * Mathf.Pow(Mathf.Abs(n.y), sharp * 0.5f),
-                    Mathf.Sign(n.z) * Mathf.Pow(Mathf.Abs(n.z), sharp * 0.5f));
-                return center + new Vector3(n.x * half.x, n.y * half.y, n.z * half.z);
-            }
-
-            AddEllipsoid(mb, center, half, seg, rings, Deform);
-        }
-
         // =====================================================================
         //  BOTTLE CAP — 반경 0.26, 높이 0.10, 18개 물결 주름 크림프 (속이 빈 금속 캡)
         // =====================================================================
@@ -1490,191 +1328,6 @@ namespace Nyangrak.EditorTools
             };
 
             AddLathe(mb, rings, segments, true, true, crimp);
-            return mb;
-        }
-
-        /// <summary>단면 루프를 닫아 만드는 회전체(속이 빈 컵/캡/링).</summary>
-        private static void AddLatheLoop(
-            MeshBuilder mb,
-            IList<LatheRing> rings,
-            int segments,
-            Func<float, float, float> radialMod = null)
-        {
-            int ringCount = rings.Count;
-            if (ringCount < 3)
-            {
-                return;
-            }
-
-            int[] baseIndex = new int[ringCount];
-            float[] vCoord = new float[ringCount];
-            for (int i = 0; i < ringCount; i++)
-            {
-                baseIndex[i] = mb.Positions.Count;
-                vCoord[i] = i / (float)ringCount;
-                LatheRing ring = rings[i];
-                for (int j = 0; j <= segments; j++)
-                {
-                    float theta = j / (float)segments * Mathf.PI * 2f;
-                    float mod = radialMod != null ? radialMod(theta, i / (float)(ringCount - 1)) : 1f;
-                    Vector3 p = new Vector3(
-                        ring.Xc + ring.Rx * mod * Mathf.Cos(theta),
-                        ring.Y,
-                        ring.Zc + ring.Rz * mod * Mathf.Sin(theta));
-                    mb.Add(p, new Vector2(j / (float)segments, vCoord[i]));
-                }
-            }
-
-            for (int i = 0; i < ringCount; i++)
-            {
-                int next = (i + 1) % ringCount;
-                LatheRing a = rings[i];
-                LatheRing b = rings[next];
-                float midTheta = (0.5f / segments) * Mathf.PI * 2f;
-                Vector3 radial = new Vector3(Mathf.Cos(midTheta), 0f, Mathf.Sin(midTheta));
-
-                // 단면 진행 방향의 법선: 단면 접선을 +90도 회전하면 항상 재질 바깥을 향한다.
-                float dr = ((b.Rx + b.Rz) - (a.Rx + a.Rz)) * 0.5f;
-                float dy = b.Y - a.Y;
-                Vector3 hint = -radial * dy + Vector3.up * dr;
-                if (hint.sqrMagnitude < 1e-10f)
-                {
-                    hint = radial;
-                }
-
-                for (int j = 0; j < segments; j++)
-                {
-                    int a0 = baseIndex[i] + j;
-                    int b0 = baseIndex[next] + j;
-                    int a1 = baseIndex[i] + j + 1;
-                    int b1 = baseIndex[next] + j + 1;
-                    mb.Quad(a0, b0, a1, b1, hint);
-                }
-            }
-        }
-
-
-        // =====================================================================
-        //  SCARF — 목을 감싸는 도톰한 링(반경 ~0.27) + 등 뒤(-Z)로 나풀거리는 2가닥
-        // =====================================================================
-
-        private static MeshBuilder BuildScarfMesh()
-        {
-            MeshBuilder mb = new MeshBuilder();
-            const int majorSegments = 56;
-            const int tubeSegments = 18;
-
-            // 목 링: 앞쪽은 살짝 처지고 뒤쪽은 목덜미를 감싸며 올라간다.
-            Func<float, Vector3> path = t =>
-            {
-                float theta = t * Mathf.PI * 2f;
-                float y = 0.008f * Mathf.Sin(theta) + 0.012f;
-                return new Vector3(Mathf.Cos(theta) * 0.268f, y, Mathf.Sin(theta) * 0.268f);
-            };
-
-            Func<float, Vector2> radii = t =>
-            {
-                float theta = t * Mathf.PI * 2f;
-                float back = Mathf.Max(0f, -Mathf.Sin(theta));
-                float front = Mathf.Max(0f, Mathf.Sin(theta));
-                float thickness = 0.052f - front * 0.008f;
-                float drop = 0.062f + back * 0.026f + front * 0.012f;
-                return new Vector2(thickness, drop);
-            };
-
-            AddRingTube(mb, path, radii, majorSegments, tubeSegments);
-
-            // 매듭(앞 왼쪽) + 두 가닥 천 꼬리
-            Vector3 knot = new Vector3(-0.185f, 0.020f, 0.195f);
-            AddEllipsoid(mb,
-                knot,
-                new Vector3(0.062f, 0.052f, 0.050f),
-                18, 10,
-                p =>
-                {
-                    Vector3 d = p - knot;
-                    d.z += Mathf.Cos(d.x * 55f) * 0.006f;
-                    return knot + d;
-                });
-
-            AddScarfTail(mb, knot + new Vector3(0f, -0.012f, 0f), 1f);
-            AddScarfTail(mb, knot + new Vector3(-0.006f, -0.006f, -0.02f), -0.72f);
-
-            return mb;
-        }
-
-        /// <summary>매듭에서 -Z로 나풀거리는 두 갈래 천. dirSign으로 좌우로 갈라진다.</summary>
-        private static void AddScarfTail(MeshBuilder mb, Vector3 root, float dirSign)
-        {
-            Vector3 Surface(float u, float v)
-            {
-                // u = 길이(0~1), v = 폭(0~1)
-                float length = Mathf.Lerp(0.10f, 0.42f, u);
-                float spread = Mathf.Lerp(0.045f, 0.13f, u);
-                float flutter = Mathf.Sin(u * 5.2f - 0.6f) * 0.030f * u;
-                float twist = v * u * 0.55f;
-
-                Vector3 center = root +
-                                 new Vector3(dirSign * (0.02f + u * 0.055f), -u * 0.30f, -length * 0.80f);
-                center.y += flutter;
-                center.x += Mathf.Sin(u * 3.1f) * 0.035f * dirSign;
-
-                Vector3 across = new Vector3(Mathf.Cos(twist) * dirSign, Mathf.Sin(twist) * 0.35f, 0f);
-                Vector3 wobble = new Vector3(
-                    Mathf.Sin(u * 8f + v * 3f) * 0.012f * u,
-                    0f,
-                    Mathf.Cos(u * 6f + v * 5f) * 0.016f * u);
-
-                return center + across * ((v - 0.5f) * spread * 2f) + wobble;
-            }
-
-            AddClothPatch(mb, Surface, 14, 6, 0.014f, Vector3.forward);
-        }
-
-        // =====================================================================
-        //  TORUS CHAIN — 뚱호의 굵은 금목걸이 (반경 0.36, 튜브 0.075, 마디 볼록)
-        // =====================================================================
-
-        private static MeshBuilder BuildTorusChainMesh()
-        {
-            MeshBuilder mb = new MeshBuilder();
-            const int majorSegments = 72;
-            const int tubeSegments = 20;
-            const int links = 12;
-
-            // 목걸이는 앞쪽(+Z)이 살짝 아래로 처지도록 기울인다.
-            Func<float, Vector3> path = t =>
-            {
-                float theta = t * Mathf.PI * 2f;
-                float x = Mathf.Cos(theta) * 0.36f;
-                float z = Mathf.Sin(theta) * 0.33f;
-                float y = -0.030f + Mathf.Sin(theta) * 0.035f - Mathf.Cos(theta * 2f) * 0.012f;
-                return new Vector3(x, y, z);
-            };
-
-            Func<float, Vector2> radii = t =>
-            {
-                // 12개 마디: 링크가 볼록하게 이어지는 체인 느낌
-                float linkPhase = t * Mathf.PI * 2f * links;
-                float bulge = 0.5f + 0.5f * Mathf.Cos(linkPhase);
-                bulge = Mathf.Pow(bulge, 1.6f);
-                float tube = 0.052f + bulge * 0.026f;
-                return new Vector2(tube, tube * 0.92f);
-            };
-
-            AddRingTube(mb, path, radii, majorSegments, tubeSegments);
-
-            // 앞쪽 펜던트: 작은 금 원판(뚱호의 위엄)
-            Vector3 pendant = path(0.25f) + new Vector3(0f, -0.055f, 0f);
-            List<LatheRing> pendantRings = new List<LatheRing>
-            {
-                new LatheRing(pendant.y - 0.012f, 0.062f, 0.062f, pendant.x, pendant.z),
-                new LatheRing(pendant.y - 0.004f, 0.072f, 0.072f, pendant.x, pendant.z),
-                new LatheRing(pendant.y + 0.010f, 0.068f, 0.068f, pendant.x, pendant.z),
-                new LatheRing(pendant.y + 0.018f, 0.040f, 0.040f, pendant.x, pendant.z)
-            };
-            AddLathe(mb, SmoothProfile(pendantRings, 2), 24, true, true, null);
-
             return mb;
         }
 
@@ -1827,364 +1480,6 @@ namespace Nyangrak.EditorTools
             AddClothPatch(mb, Surface, 16, 8, 0.012f, Vector3.forward);
         }
 
-        private static MeshBuilder BuildCatTorsoMesh()
-        {
-            MeshBuilder mb = new MeshBuilder();
-            const int segments = 48;
-
-            List<LatheRing> keys = new List<LatheRing>
-            {
-                new LatheRing(0.000f, 0.150f, 0.135f, 0f, -0.010f),
-                new LatheRing(0.080f, 0.225f, 0.205f, 0f, -0.012f),
-                new LatheRing(0.16f, 0.275f, 0.252f, 0f, -0.010f),
-                new LatheRing(0.26f, 0.300f, 0.275f, 0f, -0.006f),
-                new LatheRing(0.38f, 0.296f, 0.272f, 0f, 0f),
-                new LatheRing(0.50f, 0.266f, 0.246f, 0f, 0.006f),   // 허리 살짝 잘록
-                new LatheRing(0.62f, 0.290f, 0.262f, 0f, 0.004f),
-                new LatheRing(0.74f, 0.315f, 0.278f, 0f, 0f),        // 어깨 폭 0.63
-                new LatheRing(0.84f, 0.296f, 0.262f, 0f, -0.004f),
-                new LatheRing(0.92f, 0.240f, 0.214f, 0f, -0.008f),
-                new LatheRing(0.97f, 0.170f, 0.152f, 0f, -0.010f),
-                new LatheRing(1.000f, 0.110f, 0.100f, 0f, -0.010f)
-            };
-
-            List<LatheRing> rings = SmoothProfile(keys, 4);
-
-            Func<float, float, float> belly = (theta, t) =>
-            {
-                float front = Mathf.Max(0f, Mathf.Sin(theta));               // +Z
-                float back = Mathf.Max(0f, -Mathf.Sin(theta));
-                float bellyMask = Gauss(t, 0.33f, 0.20f);
-                float chestMask = Gauss(t, 0.70f, 0.14f);
-                float shoulderBias = Gauss(t, 0.76f, 0.10f);
-                float widthBias = Gauss(t, 0.74f, 0.12f);
-                float mod = 1f;
-                mod += front * bellyMask * 0.22f;                             // 앞배 볼록
-                mod += front * chestMask * 0.05f;
-                mod += back * bellyMask * 0.07f;                              // 등 근육
-                mod += Mathf.Abs(Mathf.Cos(theta)) * widthBias * 0.045f;      // 어깨 폭 보강
-                mod -= front * Gauss(t, 0.55f, 0.06f) * 0.05f;                // 허리 앞쪽 오목
-                mod -= back * shoulderBias * 0.02f;
-                return mod;
-            };
-
-            AddLathe(mb, rings, segments, true, true, belly);
-            return mb;
-        }
-
-        /// <summary>회전체의 위/아래를 정확히 닫는 캡. 마지막 링의 버텍스를 그대로 재사용해 구멍이 남지 않는다.</summary>
-        private static void AddLatheCaps(
-            MeshBuilder mb,
-            IList<LatheRing> rings,
-            int segments,
-            int ringBase,
-            bool bottom,
-            bool top,
-            float radialModTop = 1f)
-        {
-            if (rings.Count < 2)
-            {
-                return;
-            }
-
-            if (bottom)
-            {
-                LatheRing ring = rings[0];
-                int center = mb.Add(new Vector3(ring.Xc, ring.Y, ring.Zc), new Vector2(0.5f, 0f));
-                for (int j = 0; j < segments; j++)
-                {
-                    mb.Tri(center, ringBase + j, ringBase + j + 1, Vector3.down);
-                }
-            }
-
-            if (top)
-            {
-                LatheRing ring = rings[rings.Count - 1];
-                int topBase = ringBase + (rings.Count - 1) * (segments + 1);
-                int center = mb.Add(new Vector3(ring.Xc, ring.Y, ring.Zc), new Vector2(0.5f, 1f));
-                _ = radialModTop;
-                for (int j = 0; j < segments; j++)
-                {
-                    mb.Tri(center, topBase + j, topBase + j + 1, Vector3.up);
-                }
-            }
-        }
-
-        private static MeshBuilder BuildBossTorsoMesh()
-        {
-            MeshBuilder mb = new MeshBuilder();
-            const int segments = 56;
-
-            List<LatheRing> keys = new List<LatheRing>
-            {
-                new LatheRing(0.000f, 0.150f, 0.138f, 0f, -0.015f),
-                new LatheRing(0.10f, 0.300f, 0.268f, 0f, -0.020f),
-                new LatheRing(0.20f, 0.365f, 0.330f, 0f, -0.022f),
-                new LatheRing(0.32f, 0.392f, 0.362f, 0f, -0.018f),
-                new LatheRing(0.44f, 0.380f, 0.352f, 0f, -0.010f),
-                new LatheRing(0.54f, 0.362f, 0.336f, 0f, 0f),        // 허리(덜 잘록)
-                new LatheRing(0.66f, 0.394f, 0.356f, 0f, 0.004f),
-                new LatheRing(0.78f, 0.428f, 0.372f, 0f, 0.004f),     // 떡대 어깨 0.856
-                new LatheRing(0.90f, 0.410f, 0.352f, 0f, -0.004f),
-                new LatheRing(0.99f, 0.330f, 0.288f, 0f, -0.012f),
-                new LatheRing(1.05f, 0.235f, 0.208f, 0f, -0.018f),
-                new LatheRing(1.08f, 0.150f, 0.135f, 0f, -0.020f)
-            };
-
-            List<LatheRing> rings = SmoothProfile(keys, 4);
-
-            Func<float, float, float> belly = (theta, t) =>
-            {
-                float front = Mathf.Max(0f, Mathf.Sin(theta));
-                float back = Mathf.Max(0f, -Mathf.Sin(theta));
-                float side = Mathf.Abs(Mathf.Cos(theta));
-                float gutMask = Gauss(t, 0.36f, 0.19f);
-                float chestMask = Gauss(t, 0.72f, 0.13f);
-                float mod = 1f;
-                mod += front * gutMask * 0.34f;                      // 묵직하게 튀어나온 뱃살
-                mod += front * Gauss(t, 0.50f, 0.09f) * 0.10f;       // 배 아래 접힘
-                mod += front * chestMask * 0.07f;
-                mod += back * gutMask * 0.10f;
-                mod += side * Gauss(t, 0.78f, 0.11f) * 0.05f;
-                mod += front * Gauss(t, 0.28f, 0.10f) * 0.05f;
-                mod -= front * Gauss(t, 0.62f, 0.05f) * 0.04f;
-                return mod;
-            };
-
-            AddLathe(mb, rings, segments, true, true, belly);
-            return mb;
-        }
-
-        // =====================================================================
-        //  CAT HEAD — 폭 0.74, 볼털(cheek tufts), 주둥이(+Z), 둥근 정수리
-        // =====================================================================
-
-        private static MeshBuilder BuildCatHeadMesh()
-        {
-            MeshBuilder mb = new MeshBuilder();
-            const int segments = 64;
-            const int rings = 40;
-
-            // UV 구(球)를 변형: 타원체 + 볼털 + 주둥이 + 턱 + 이마
-            Vector3 Deform(Vector3 p)
-            {
-                Vector3 q = p;
-                float nx = q.x / 0.37f;
-                float ny = q.y / 0.315f;
-                float nz = q.z / 0.335f;
-
-                // 아래쪽 볼(±X, 하단) 복슬복슬 털 뭉치 — 부드러운 체적 변형만 사용한다.
-                // (고주파 사인 요철은 노멀에 각진 줄무늬를 만들어 제거)
-                float cheekL = Gauss(q.x, -0.300f, 0.095f) * Gauss(q.y, -0.075f, 0.12f) * Gauss(q.z, 0.09f, 0.17f);
-                float cheekR = Gauss(q.x, 0.300f, 0.095f) * Gauss(q.y, -0.075f, 0.12f) * Gauss(q.z, 0.09f, 0.17f);
-                q.x += (cheekL - cheekR) * -0.078f;
-                q.z += (cheekL + cheekR) * 0.030f;
-                q.y -= (cheekL + cheekR) * 0.012f;
-
-                // 볼 아래쪽을 살짝 늘어뜨려 털 뭉치의 무게감을 준다(저주파).
-                float tuftMask = Mathf.Max(cheekL, cheekR);
-                q.y -= tuftMask * tuftMask * 0.030f;
-
-                // 앞 주둥이 융기
-                float muzzle = Gauss(q.x, 0f, 0.115f) * Gauss(q.y, -0.075f, 0.075f) * Mathf.Max(0f, nz);
-                q.z += muzzle * 0.058f;
-                q.y -= muzzle * 0.012f;
-
-                // 턱 끝
-                float chin = Gauss(q.x, 0f, 0.10f) * Gauss(q.y, -0.215f, 0.07f) * Mathf.Max(0f, q.z);
-                q.z += chin * 0.028f;
-
-                // 이마/정수리 살짝 평평하게
-                float crown = Mathf.Max(0f, ny);
-                q.y -= crown * crown * crown * 0.018f;
-
-                // 뒤통수 볼륨
-                float backSkull = Gauss(q.z, -0.30f, 0.12f);
-                q.z -= backSkull * 0.012f;
-
-                return q;
-            }
-
-            // 폭 0.74(반경 0.37)에 맞춘 최종 스케일. 변형으로 넓어진 볼도 함께 정규화한다.
-            AddEllipsoid(mb, Vector3.zero, new Vector3(0.315f, 0.315f, 0.335f), segments, rings, Deform);
-            return mb;
-        }
-
-        // =====================================================================
-        //  CAT EAR — 높이 0.30, 뾰족하고 뒤는 볼록 / 앞(+Z)은 오목한 곡면 삼각뿔
-        // =====================================================================
-
-        private static MeshBuilder BuildCatEarMesh()
-        {
-            MeshBuilder mb = new MeshBuilder();
-            const int baseSegments = 26;
-            const int levels = 22;
-            // 캡 두께까지 포함해 전체 높이가 0.30이 되도록 중심선을 살짝 낮춘다.
-            const float height = 0.255f;
-
-            // 바닥 링을 타원형으로, 위로 갈수록 뾰족하게 모으고 살짝 뒤로 젖힌다.
-            List<Vector3> centers = new List<Vector3>();
-            List<Vector2> radii = new List<Vector2>();
-            for (int i = 0; i <= levels; i++)
-            {
-                float t = i / (float)levels;
-                // 뾰족하되 끝에서 급격히 0이 되지 않는 완만한 테이퍼(각진 패싯 방지)
-                float taper = Mathf.Lerp(1f, 0.30f, Mathf.Pow(t, 0.78f));
-                taper *= 1f - 0.55f * Mathf.Pow(t, 4.5f);
-                taper = Mathf.Max(0.09f, taper);
-                float eased = Mathf.Pow(t, 0.92f);
-                centers.Add(new Vector3(0f, height * eased, -0.048f * t * t));
-                // side는 -Z(앞뒤 두께), up은 +X(좌우 폭)이므로 (두께, 폭) 순서로 넣는다.
-                radii.Add(new Vector2(0.050f * taper,
-                                      0.108f * taper * (1f - 0.12f * t)));
-            }
-
-            // 앞면(-Z 쪽은 오목, +Z 쪽은 볼록)을 만드는 비대칭 스케일.
-            // side=+Z, up=+X 이므로 theta=0(+Z 앞)이 그대로 앞쪽이다.
-            Func<float, float, float> shell = (theta, t) =>
-            {
-                float front = Mathf.Cos(theta);            // +1 = 앞쪽(+Z)
-                return 1f - Mathf.Max(0f, front) * 0.30f * (1f - t);
-            };
-
-            // 양끝을 닫아 완전한 셸로 만든다(뾰족한 끝도 캡으로 마감).
-            AddSweep(mb, centers, radii, baseSegments, true, true, 1f, 1f, shell, Vector3.right, 0.75f);
-            return mb;
-        }
-
-        // =====================================================================
-        //  CAT LIMB — 어깨 y=0 → 발 y=-0.54, 솜방망이 앞발(+Z)
-        // =====================================================================
-
-        private static MeshBuilder BuildCatLimbMesh()
-        {
-            MeshBuilder mb = new MeshBuilder();
-            const int segments = 32;
-            const int levels = 26;
-
-            List<Vector3> centers = new List<Vector3>();
-            List<Vector2> radii = new List<Vector2>();
-            for (int i = 0; i <= levels; i++)
-            {
-                float t = i / (float)levels;
-                // 캡 두께를 미리 빼서 전체 높이가 정확히 0.54가 되게 한다.
-                float y = -0.434f * t;
-
-                // 중간이 살짝 가늘고 끝이 통통한 프로필
-                float width = 0.083f;
-                width += Gauss(t, 0.05f, 0.14f) * 0.028f;   // 어깨/고관절 둥글게
-                width -= Gauss(t, 0.45f, 0.18f) * 0.014f;   // 중간 가늘게
-                width += Gauss(t, 0.95f, 0.13f) * 0.036f;   // 발 통통
-
-                float depth = width * 1.02f;
-                float forward = Gauss(t, 0.96f, 0.12f) * 0.034f;  // 앞발 돌출
-                centers.Add(new Vector3(0f, y, forward));
-                radii.Add(new Vector2(width, depth));
-            }
-
-            Func<float, float, float> paw = (theta, t) =>
-            {
-                // AddSweep의 upReference=+X에서 side = cross(+X, T) = +Z 이므로
-                // 앞발(+Z)은 cos(theta) > 0 방향이다.
-                float front = Mathf.Max(0f, Mathf.Cos(theta));
-                float pawMask = Gauss(t, 0.93f, 0.10f);
-                return 1f + front * pawMask * 0.16f;         // 발바닥 볼록
-            };
-
-            // 관절/발 끝의 둥근 캡은 얕게(0.45) 만들어 전체 길이 0.54를 정확히 지킨다.
-            AddSweep(mb, centers, radii, segments, true, true, 1f, 1f, paw, Vector3.right, 0.45f);
-            return mb;
-        }
-
-        // =====================================================================
-        //  CAT TAIL — S자 스윕 튜브, (0,0,0) → -Z → +Y, 길이 ~0.82
-        // =====================================================================
-
-        private static MeshBuilder BuildCatTailMesh()
-        {
-            MeshBuilder mb = new MeshBuilder();
-            const int segments = 24;
-
-            List<Vector3> keys = new List<Vector3>
-            {
-                new Vector3(0f, 0f, 0f),
-                new Vector3(0f, -0.01f, -0.14f),
-                new Vector3(0.01f, 0.02f, -0.30f),
-                new Vector3(0.02f, 0.11f, -0.44f),
-                new Vector3(0f, 0.25f, -0.53f),
-                new Vector3(-0.03f, 0.41f, -0.52f),
-                new Vector3(-0.05f, 0.54f, -0.42f),
-                new Vector3(-0.04f, 0.585f, -0.315f)
-            };
-
-            // Catmull-Rom으로 촘촘히 샘플링 후 호 길이 기준으로 재배치
-            List<Vector3> raw = SampleCurve(keys, 14);
-            List<Vector3> centers = ResampleByArcLength(raw, 58, out float totalLength);
-
-            List<Vector2> radii = new List<Vector2>();
-            for (int i = 0; i < centers.Count; i++)
-            {
-                float t = i / (float)(centers.Count - 1);
-                float r = 0.060f;
-                r += Gauss(t, 0.05f, 0.12f) * 0.020f;      // 뿌리 두툼
-                r -= Gauss(t, 0.55f, 0.20f) * 0.010f;
-                r += Gauss(t, 0.96f, 0.10f) * 0.016f;      // 복슬한 끝
-                radii.Add(new Vector2(r, r * 1.02f));
-            }
-
-            Func<float, float, float> fluff = (theta, t) =>
-            {
-                float endMask = Gauss(t, 0.93f, 0.09f);
-                return 1f + Mathf.Sin(theta * 7f + t * 20f) * 0.05f * endMask;
-            };
-
-            AddSweep(mb, centers, radii, segments, true, true, 1f, 1f, fluff, Vector3.right);
-            return mb;
-        }
-
-        /// <summary>폴리라인을 균등 호 길이로 다시 샘플링한다.</summary>
-        private static List<Vector3> ResampleByArcLength(IList<Vector3> points, int count, out float totalLength)
-        {
-            List<Vector3> result = new List<Vector3>(count);
-            int n = points.Count;
-            if (n < 2 || count < 2)
-            {
-                result.AddRange(points);
-                totalLength = 0f;
-                return result;
-            }
-
-            float[] cumulative = new float[n];
-            for (int i = 1; i < n; i++)
-            {
-                cumulative[i] = cumulative[i - 1] + Vector3.Distance(points[i - 1], points[i]);
-            }
-            totalLength = cumulative[n - 1];
-
-            if (totalLength < 1e-6f)
-            {
-                for (int i = 0; i < count; i++)
-                {
-                    result.Add(points[0]);
-                }
-                return result;
-            }
-
-            int seg = 1;
-            for (int i = 0; i < count; i++)
-            {
-                float target = totalLength * (i / (float)(count - 1));
-                while (seg < n - 1 && cumulative[seg] < target)
-                {
-                    seg++;
-                }
-                float segStart = cumulative[seg - 1];
-                float segLength = Mathf.Max(1e-6f, cumulative[seg] - segStart);
-                float local = Mathf.Clamp01((target - segStart) / segLength);
-                result.Add(Vector3.Lerp(points[seg - 1], points[seg], local));
-            }
-            return result;
-        }
     }
 }
 #endif

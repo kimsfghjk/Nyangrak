@@ -36,8 +36,11 @@ namespace Nyangrak
         private static readonly Dictionary<string, Texture2D> _kenneyTextures =
             new Dictionary<string, Texture2D>();
 
-        // Shared particle materials: ParticleSystems only ever read them, so nothing leaks.
-        private static readonly Dictionary<string, Material> _sharedParticleMaterials =
+        // Shared particle materials split by blend mode and keyed directly by texture
+        // name (zero per-call key concatenation). ParticleSystems only read them.
+        private static readonly Dictionary<string, Material> _sharedParticleMaterialsAdd =
+            new Dictionary<string, Material>();
+        private static readonly Dictionary<string, Material> _sharedParticleMaterialsAlpha =
             new Dictionary<string, Material>();
 
         // Built-in primitive meshes cached once so spawning never creates a collider.
@@ -53,18 +56,32 @@ namespace Nyangrak
         private static readonly HashSet<string> _warnedMissingTextures = new HashSet<string>();
         private static bool _warnedErrorShaderFallback;
         private static bool _warnedMissingTransparentTemplate;
+        private static bool _warnedMissingShader;
+        private static bool _warnedMissingCatalogShader;
+
+        /// <summary>
+        /// 일시정지 상태(옵션 오버레이 등으로 timeScale=0)에서 unscaled VFX 러너들이
+        /// 수명을 소모하지 않도록 공통 판정한다.
+        /// </summary>
+        internal static bool IsGamePaused =>
+            GameManager.Instance != null &&
+            GameManager.Instance.CurrentState == GameState.Paused &&
+            Time.timeScale <= 0.0001f;
 
         /// <summary>Domain Reload 비활성화 환경에서도 모든 정적 캐시를 초기 상태로 되돌린다.</summary>
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStaticCaches()
         {
             _kenneyTextures.Clear();
-            _sharedParticleMaterials.Clear();
+            _sharedParticleMaterialsAdd.Clear();
+            _sharedParticleMaterialsAlpha.Clear();
             _primitiveMeshes.Clear();
             _activeFlashLights.Clear();
             _warnedMissingTextures.Clear();
             _warnedErrorShaderFallback = false;
             _warnedMissingTransparentTemplate = false;
+            _warnedMissingShader = false;
+            _warnedMissingCatalogShader = false;
 
             _floatingFont = null;
             _softCircleTexture = null;
@@ -109,12 +126,16 @@ namespace Nyangrak
 
             // 카탈로그 직접 참조를 최우선 사용해 빌드에서도 셰이더가 스트리핑되지 않게 한다.
             VfxTextureCatalogAsset catalog = GetVfxCatalog();
-            if (catalog != null) _litShader = catalog.urpLitShader;
+            if (catalog != null)
+            {
+                _litShader = catalog.urpLitShader;
+                WarnIfCatalogShaderMissing(_litShader, nameof(VfxTextureCatalogAsset.urpLitShader));
+            }
             if (_litShader == null) _litShader = Shader.Find(NyangrakShaders.UrpLitShaderName);
             if (_litShader == null) _litShader = Shader.Find(NyangrakShaders.UrpSimpleLitShaderName);
             if (_litShader == null) _litShader = Shader.Find(NyangrakShaders.StandardShaderName);
-            if (_litShader == null) _litShader = Shader.Find("Legacy Shaders/Diffuse");
-            if (_litShader == null) _litShader = Shader.Find("Unlit/Color");
+            if (_litShader == null) _litShader = Shader.Find(NyangrakShaders.LegacyDiffuseShaderName);
+            if (_litShader == null) _litShader = Shader.Find(NyangrakShaders.UnlitColorShaderName);
             if (_litShader == null) _litShader = Shader.Find(NyangrakShaders.InternalErrorShaderName);
             WarnIfErrorShaderFallback(_litShader, "Lit");
             return _litShader;
@@ -125,10 +146,14 @@ namespace Nyangrak
             if (_unlitShader != null) return _unlitShader;
 
             VfxTextureCatalogAsset catalog = GetVfxCatalog();
-            if (catalog != null) _unlitShader = catalog.urpUnlitShader;
+            if (catalog != null)
+            {
+                _unlitShader = catalog.urpUnlitShader;
+                WarnIfCatalogShaderMissing(_unlitShader, nameof(VfxTextureCatalogAsset.urpUnlitShader));
+            }
             if (_unlitShader == null) _unlitShader = Shader.Find(NyangrakShaders.UrpUnlitShaderName);
-            if (_unlitShader == null) _unlitShader = Shader.Find("Sprites/Default");
-            if (_unlitShader == null) _unlitShader = Shader.Find("Unlit/Color");
+            if (_unlitShader == null) _unlitShader = Shader.Find(NyangrakShaders.SpritesDefaultShaderName);
+            if (_unlitShader == null) _unlitShader = Shader.Find(NyangrakShaders.UnlitColorShaderName);
             if (_unlitShader == null) _unlitShader = Shader.Find(NyangrakShaders.InternalErrorShaderName);
             WarnIfErrorShaderFallback(_unlitShader, "Unlit");
             return _unlitShader;
@@ -139,23 +164,44 @@ namespace Nyangrak
             if (_particlesUnlitShader != null) return _particlesUnlitShader;
 
             VfxTextureCatalogAsset catalog = GetVfxCatalog();
-            if (catalog != null) _particlesUnlitShader = catalog.urpParticlesUnlitShader;
+            if (catalog != null)
+            {
+                _particlesUnlitShader = catalog.urpParticlesUnlitShader;
+                WarnIfCatalogShaderMissing(_particlesUnlitShader, nameof(VfxTextureCatalogAsset.urpParticlesUnlitShader));
+            }
             if (_particlesUnlitShader == null) _particlesUnlitShader = Shader.Find(NyangrakShaders.UrpParticlesUnlitShaderName);
-            if (_particlesUnlitShader == null) _particlesUnlitShader = Shader.Find("Sprites/Default");
+            if (_particlesUnlitShader == null) _particlesUnlitShader = Shader.Find(NyangrakShaders.SpritesDefaultShaderName);
             if (_particlesUnlitShader == null)
-                _particlesUnlitShader = Shader.Find("Legacy Shaders/Particles/Alpha Blended");
+                _particlesUnlitShader = Shader.Find(NyangrakShaders.LegacyParticlesAlphaShaderName);
             if (_particlesUnlitShader == null)
-                _particlesUnlitShader = Shader.Find("Legacy Shaders/Particles/Additive");
+                _particlesUnlitShader = Shader.Find(NyangrakShaders.LegacyParticlesAdditiveShaderName);
             if (_particlesUnlitShader == null)
                 _particlesUnlitShader = Shader.Find(NyangrakShaders.InternalErrorShaderName);
             WarnIfErrorShaderFallback(_particlesUnlitShader, "Particles/Unlit");
             return _particlesUnlitShader;
         }
 
-        /// <summary>모든 폴백이 실패해 InternalErrorShader까지 내려왔으면 세션당 한 번만 경고한다.</summary>
+        /// <summary>카탈로그에 셰이더 참조가 비어 Shader.Find 폴백을 쓰는 경우 세션당 한 번만 경고한다.</summary>
+        private static void WarnIfCatalogShaderMissing(Shader shader, string fieldName)
+        {
+            if (shader != null || _warnedMissingCatalogShader) return;
+
+            _warnedMissingCatalogShader = true;
+            Debug.LogWarning($"[VFXHelper] VfxTextureCatalogAsset의 '{fieldName}' 셰이더 참조가 비어 있어 Shader.Find 폴백을 사용합니다.");
+        }
+
+        /// <summary>모든 폴백이 실패해 null 또는 InternalErrorShader까지 내려왔으면 세션당 한 번만 경고한다.</summary>
         private static void WarnIfErrorShaderFallback(Shader shader, string purpose)
         {
-            if (_warnedErrorShaderFallback || shader == null) return;
+            if (shader == null)
+            {
+                if (_warnedMissingShader) return;
+                _warnedMissingShader = true;
+                Debug.LogWarning($"[VFXHelper] '{purpose}'용 셰이더를 전혀 찾지 못했습니다. Graphics Settings의 Always Included Shaders와 VFX 카탈로그를 확인하세요.");
+                return;
+            }
+
+            if (_warnedErrorShaderFallback) return;
             if (shader.name != NyangrakShaders.InternalErrorShaderName) return;
 
             _warnedErrorShaderFallback = true;
@@ -222,17 +268,17 @@ namespace Nyangrak
 
             SetMaterialColor(material, baseColor);
 
-            if (material.HasProperty("_Metallic"))
-                material.SetFloat("_Metallic", Mathf.Clamp01(metallic));
-            if (material.HasProperty("_Smoothness"))
-                material.SetFloat("_Smoothness", Mathf.Clamp01(smoothness));
-            if (material.HasProperty("_Glossiness"))
-                material.SetFloat("_Glossiness", Mathf.Clamp01(smoothness));
+            if (material.HasProperty(NyangrakShaders.PropMetallic))
+                material.SetFloat(NyangrakShaders.PropMetallic, Mathf.Clamp01(metallic));
+            if (material.HasProperty(NyangrakShaders.PropSmoothness))
+                material.SetFloat(NyangrakShaders.PropSmoothness, Mathf.Clamp01(smoothness));
+            if (material.HasProperty(NyangrakShaders.PropGlossiness))
+                material.SetFloat(NyangrakShaders.PropGlossiness, Mathf.Clamp01(smoothness));
 
-            if (emission.HasValue && material.HasProperty("_EmissionColor"))
+            if (emission.HasValue && material.HasProperty(NyangrakShaders.PropEmissionColor))
             {
-                material.EnableKeyword("_EMISSION");
-                material.SetColor("_EmissionColor", emission.Value);
+                material.EnableKeyword(NyangrakShaders.KeywordEmission);
+                material.SetColor(NyangrakShaders.PropEmissionColor, emission.Value);
                 material.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeEmissive;
             }
 
@@ -310,9 +356,10 @@ namespace Nyangrak
         {
             if (string.IsNullOrEmpty(name)) return fallback;
 
-            if (_kenneyTextures.TryGetValue(name, out Texture2D cached) && cached != null)
+            // 음수 캐시: 누락된 텍스처도 null로 저장해 매 스폰마다 Resources.Load를 반복하지 않는다.
+            if (_kenneyTextures.TryGetValue(name, out Texture2D cached))
             {
-                return cached;
+                return cached != null ? cached : fallback;
             }
 
             Texture2D texture = null;
@@ -345,8 +392,10 @@ namespace Nyangrak
         {
             if (string.IsNullOrEmpty(texName)) return GetParticleMaterial(additive);
 
-            string key = texName + "_" + (additive ? "add" : "alpha");
-            if (_sharedParticleMaterials.TryGetValue(key, out Material cached) && cached != null)
+            Dictionary<string, Material> cache = additive
+                ? _sharedParticleMaterialsAdd
+                : _sharedParticleMaterialsAlpha;
+            if (cache.TryGetValue(texName, out Material cached) && cached != null)
             {
                 return cached;
             }
@@ -355,8 +404,9 @@ namespace Nyangrak
             if (texture == null) return GetParticleMaterial(additive);
 
             Material material = CreateTransparentMaterial(Color.white, additive, texture);
-            material.name = "Nyangrak_SharedParticle_" + key;
-            _sharedParticleMaterials[key] = material;
+            if (material == null) return GetParticleMaterial(additive);
+            material.name = "Nyangrak_SharedParticle_" + texName + (additive ? "_add" : "_alpha");
+            cache[texName] = material;
             return material;
         }
 
@@ -509,7 +559,7 @@ namespace Nyangrak
             AddFlashLight(go, color, 4.4f, 3.2f, 0.14f);
 
             ps.Play(true);
-            Object.Destroy(go, 0.55f);
+            go.AddComponent<VfxUnscaledAutoDestroy>().Initialize(0.55f);
         }
 
         // ------------------------------------------------------------------
@@ -526,12 +576,13 @@ namespace Nyangrak
             ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
 
             Color leafGreen = NyangrakColors.HealGreen;
-            Color warmGold = new Color(1f, 0.86f, 0.25f);
+            Color warmGold = NyangrakColors.WarmGold;
 
             ParticleSystem.MainModule main = ps.main;
             main.duration = 0.55f;
             main.loop = false;
             main.playOnAwake = false;
+            main.useUnscaledTime = true;
             main.startLifetime = new ParticleSystem.MinMaxCurve(0.55f, 1.05f);
             main.startSpeed = new ParticleSystem.MinMaxCurve(0.5f, 1.7f);
             main.startSize = new ParticleSystem.MinMaxCurve(0.07f, 0.19f);
@@ -580,7 +631,7 @@ namespace Nyangrak
             AddFlashLight(go, leafGreen, 2.4f, 3.2f);
 
             ps.Play(true);
-            Object.Destroy(go, 1.4f);
+            go.AddComponent<VfxUnscaledAutoDestroy>().Initialize(1.4f);
         }
 
         // ------------------------------------------------------------------
@@ -589,7 +640,11 @@ namespace Nyangrak
 
         public static void SpawnDustPuff(Vector3 pos, Color? color = null)
         {
-            Color dustColor = color ?? new Color(0.76f, 0.71f, 0.61f, 0.55f);
+            Color dustColor = color ?? new Color(
+                NyangrakColors.DustBeige.r,
+                NyangrakColors.DustBeige.g,
+                NyangrakColors.DustBeige.b,
+                0.55f);
             if (dustColor.a <= 0.001f) dustColor.a = 0.55f;
             SpawnDustPuffInternal(pos, dustColor, "smoke_04", true);
         }
@@ -701,6 +756,8 @@ namespace Nyangrak
 
         public static void SpawnSlashArc(Vector3 worldPos, Quaternion worldRot, Color color, float radius = 1.25f, float tiltZ = 0f, int clawCount = 3)
         {
+            radius = Mathf.Clamp(radius, 0.25f, 12f);
+
             GameObject root = new GameObject("VFX_SlashArc");
             root.transform.position = worldPos;
             root.transform.rotation = worldRot * Quaternion.Euler(0f, 0f, tiltZ);
@@ -890,6 +947,8 @@ namespace Nyangrak
 
         public static void SpawnHitRing(Vector3 pos, Color color, float maxRadius = 1.6f)
         {
+            maxRadius = Mathf.Clamp(maxRadius, 0.2f, 12f);
+
             GameObject go = CreateMeshObject("VFX_HitRing", PrimitiveType.Quad);
             go.transform.position = pos;
 
@@ -901,7 +960,7 @@ namespace Nyangrak
             if (meshRenderer != null) meshRenderer.sharedMaterial = material;
 
             VfxImpactRingRunner runner = go.AddComponent<VfxImpactRingRunner>();
-            runner.Initialize(meshRenderer, material, color, 0.22f, Mathf.Clamp(maxRadius, 0.2f, 50f));
+            runner.Initialize(meshRenderer, material, color, 0.22f, maxRadius);
 
             // Anime impact burst: a fast-rotating star wrapped around a hot flare core.
             // Spawned unparented so the ring runner's expanding scale does not compound.
@@ -1223,7 +1282,7 @@ namespace Nyangrak
         {
             Vector3 normal = wallNormal.sqrMagnitude > 0.0001f ? wallNormal.normalized : Vector3.up;
 
-            Color warmGold = new Color(1f, 0.82f, 0.35f);
+            Color warmGold = NyangrakColors.WarmGold;
             Color coolCyan = NyangrakColors.WallRunCyan;
 
             GameObject go = new GameObject("VFX_WallRunSpark");
@@ -1616,6 +1675,7 @@ namespace Nyangrak
             main.duration = 0.2f;
             main.loop = false;
             main.playOnAwake = false;
+            main.useUnscaledTime = true;
             main.startLifetime = new ParticleSystem.MinMaxCurve(0.18f, 0.38f);
             main.startSpeed = new ParticleSystem.MinMaxCurve(2.6f, 7.2f);
             main.startSize = new ParticleSystem.MinMaxCurve(0.06f, 0.18f);
@@ -1665,6 +1725,7 @@ namespace Nyangrak
             smokeMain.duration = 0.28f;
             smokeMain.loop = false;
             smokeMain.playOnAwake = false;
+            smokeMain.useUnscaledTime = true;
             smokeMain.startLifetime = new ParticleSystem.MinMaxCurve(0.28f, 0.46f);
             smokeMain.startSpeed = new ParticleSystem.MinMaxCurve(0.8f, 2.4f);
             smokeMain.startSize = new ParticleSystem.MinMaxCurve(0.55f, 1.30f);
@@ -1786,6 +1847,7 @@ namespace Nyangrak
             main.duration = 0.18f;
             main.loop = false;
             main.playOnAwake = false;
+            main.useUnscaledTime = true;
             main.startLifetime = new ParticleSystem.MinMaxCurve(0.08f, 0.18f);
             main.startSpeed = new ParticleSystem.MinMaxCurve(6f, 14f);
             main.startSize = new ParticleSystem.MinMaxCurve(0.03f, 0.08f);
@@ -2014,7 +2076,7 @@ namespace Nyangrak
             AddFlashLight(go, color, 4.6f, 3.4f, 0.18f);
 
             ps.Play(true);
-            Object.Destroy(go, 0.45f);
+            go.AddComponent<VfxUnscaledAutoDestroy>().Initialize(0.45f);
         }
 
         // ------------------------------------------------------------------
@@ -2062,15 +2124,14 @@ namespace Nyangrak
                 lines[i] = lr;
             }
 
-            Light pulse = root.AddComponent<Light>();
-            pulse.type = LightType.Point;
-            pulse.color = color;
-            pulse.intensity = 4.2f;
-            pulse.range = 2.4f;
-            pulse.shadows = LightShadows.None;
+            const float lightDuration = 0.3f;
+            Light pulse = CreatePointLight(root, color, 4.2f, 2.4f);
+            VfxFlashLight fader = root.AddComponent<VfxFlashLight>();
+            fader.Initialize(pulse, 4.2f, lightDuration, 4f);
+            RegisterFlashLight(fader);
 
             VfxTelegraphFlashRunner runner = root.AddComponent<VfxTelegraphFlashRunner>();
-            runner.Initialize(lines, material, color, pulse, 0.3f);
+            runner.Initialize(lines, material, color, lightDuration);
 
             SpawnFloatingText(pos + Vector3.up * 0.42f, "!",
                 Color.Lerp(color, Color.white, 0.15f), 1.45f);
@@ -2140,8 +2201,10 @@ namespace Nyangrak
         public static void SpawnFireVortex(Vector3 pos, Color color, float radius = 3.0f,
             float duration = 0.55f)
         {
+            const float maxParticleLifetime = 0.62f;
             float vortexRadius = Mathf.Clamp(radius, 0.4f, 20f);
             float life = Mathf.Clamp(duration, 0.15f, 4f);
+            float maxBurstTime = life * 0.8f;
             if (color.a <= 0.01f) color.a = 1f;
 
             Color fireTint = Color.Lerp(color, new Color(1f, 0.52f, 0.14f), 0.55f);
@@ -2169,7 +2232,7 @@ namespace Nyangrak
             flameMain.loop = false;
             flameMain.playOnAwake = false;
             flameMain.useUnscaledTime = true;
-            flameMain.startLifetime = new ParticleSystem.MinMaxCurve(0.30f, 0.62f);
+            flameMain.startLifetime = new ParticleSystem.MinMaxCurve(0.30f, maxParticleLifetime);
             flameMain.startSpeed = new ParticleSystem.MinMaxCurve(1.8f, 4.4f);
             flameMain.startSize = new ParticleSystem.MinMaxCurve(0.24f, 0.62f);
             flameMain.startRotation = new ParticleSystem.MinMaxCurve(0f, Mathf.PI * 2f);
@@ -2186,8 +2249,8 @@ namespace Nyangrak
             flameEmission.SetBursts(new ParticleSystem.Burst[]
             {
                 new ParticleSystem.Burst(0f, (short)18),
-                new ParticleSystem.Burst(0.12f, (short)14),
-                new ParticleSystem.Burst(0.26f, (short)12)
+                new ParticleSystem.Burst(Mathf.Min(0.12f, maxBurstTime), (short)14),
+                new ParticleSystem.Burst(Mathf.Min(0.26f, maxBurstTime), (short)12)
             });
 
             ParticleSystem.ShapeModule flameShape = flame.shape;
@@ -2221,7 +2284,7 @@ namespace Nyangrak
             AddFlashLight(root, fireTint, 4.2f, vortexRadius * 1.7f, 0.22f);
 
             VfxTimedDestroy timer = root.AddComponent<VfxTimedDestroy>();
-            timer.Initialize(life + 0.45f);
+            timer.Initialize(life + maxParticleLifetime + 0.1f);
         }
 
         /// <summary>
@@ -2231,8 +2294,10 @@ namespace Nyangrak
         public static void SpawnSummonCircle(Vector3 pos, Color color, float radius = 2.6f,
             float duration = 0.75f)
         {
+            const float maxParticleLifetime = 0.75f;
             float circleRadius = Mathf.Clamp(radius, 0.4f, 20f);
             float life = Mathf.Clamp(duration, 0.15f, 4f);
+            float maxBurstTime = life * 0.8f;
             if (color.a <= 0.01f) color.a = 1f;
 
             GameObject root = new GameObject("VFX_SummonCircle");
@@ -2259,7 +2324,7 @@ namespace Nyangrak
             motesMain.loop = false;
             motesMain.playOnAwake = false;
             motesMain.useUnscaledTime = true;
-            motesMain.startLifetime = new ParticleSystem.MinMaxCurve(0.35f, 0.75f);
+            motesMain.startLifetime = new ParticleSystem.MinMaxCurve(0.35f, maxParticleLifetime);
             motesMain.startSpeed = new ParticleSystem.MinMaxCurve(0.5f, 1.6f);
             motesMain.startSize = new ParticleSystem.MinMaxCurve(0.10f, 0.26f);
             motesMain.startRotation = new ParticleSystem.MinMaxCurve(0f, Mathf.PI * 2f);
@@ -2276,7 +2341,7 @@ namespace Nyangrak
             motesEmission.SetBursts(new ParticleSystem.Burst[]
             {
                 new ParticleSystem.Burst(0f, (short)16),
-                new ParticleSystem.Burst(0.18f, (short)10)
+                new ParticleSystem.Burst(Mathf.Min(0.18f, maxBurstTime), (short)10)
             });
 
             ParticleSystem.ShapeModule motesShape = motes.shape;
@@ -2303,7 +2368,7 @@ namespace Nyangrak
             AddFlashLight(root, color, 3.0f, circleRadius * 1.5f, 0.20f);
 
             VfxTimedDestroy timer = root.AddComponent<VfxTimedDestroy>();
-            timer.Initialize(life + 0.35f);
+            timer.Initialize(life + maxParticleLifetime + 0.1f);
         }
 
         // ------------------------------------------------------------------
@@ -2382,11 +2447,7 @@ namespace Nyangrak
             return ring.transform;
         }
 
-        private static void AddFlashLight(GameObject go, Color color, float intensity, float range)
-            => AddFlashLight(go, color, intensity, range, 0.16f);
-
-        private static void AddFlashLight(GameObject go, Color color, float intensity, float range,
-            float duration)
+        private static Light CreatePointLight(GameObject go, Color color, float intensity, float range)
         {
             Light flash = go.AddComponent<Light>();
             flash.type = LightType.Point;
@@ -2394,9 +2455,29 @@ namespace Nyangrak
             flash.intensity = intensity;
             flash.range = range;
             flash.shadows = LightShadows.None;
+            return flash;
+        }
+
+        private static void AddFlashLight(GameObject go, Color color, float intensity, float range)
+            => AddFlashLight(go, color, intensity, range, 0.16f);
+
+        private static void AddFlashLight(GameObject go, Color color, float intensity, float range,
+            float duration)
+        {
+            Light flash = CreatePointLight(go, color, intensity, range);
 
             VfxFlashLight fader = go.AddComponent<VfxFlashLight>();
             fader.Initialize(flash, intensity, duration);
+            RegisterFlashLight(fader);
+        }
+
+        /// <summary>
+        /// Registers a flash-light fader in the concurrency cap so simultaneous effects
+        /// (including telegraph flashes) cannot create unbounded realtime point lights.
+        /// </summary>
+        private static void RegisterFlashLight(VfxFlashLight fader)
+        {
+            if (fader == null) return;
 
             // Prune dead/completed lights before enforcing the concurrency cap.
             for (int i = _activeFlashLights.Count - 1; i >= 0; i--)
@@ -2671,11 +2752,11 @@ namespace Nyangrak
 
             material.DisableKeyword(NyangrakShaders.AlphaTestKeyword);
             material.EnableKeyword(NyangrakShaders.SurfaceTransparentKeyword);
-            material.SetOverrideTag("RenderType", "Transparent");
+            material.SetOverrideTag(NyangrakShaders.TagRenderType, NyangrakShaders.TagTransparent);
             material.renderQueue = (int)RenderQueue.Transparent;
 
-            material.SetShaderPassEnabled("DepthOnly", false);
-            material.SetShaderPassEnabled("ShadowCaster", false);
+            material.SetShaderPassEnabled(NyangrakShaders.PassDepthOnly, false);
+            material.SetShaderPassEnabled(NyangrakShaders.PassShadowCaster, false);
         }
 
         /// <summary>_BaseColor/_Color/_TintColor 틴트와 _BaseMap/_MainTex 텍스처를 채운다.</summary>
@@ -2807,10 +2888,10 @@ namespace Nyangrak
             _floatingFont = FontHelper.GetKoreanFont();
 
             if (_floatingFont == null)
-                _floatingFont = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+                _floatingFont = Resources.GetBuiltinResource<Font>(NyangrakResourcePaths.LegacyFallbackFontName);
 
             if (_floatingFont == null)
-                _floatingFont = Font.CreateDynamicFontFromOSFont("Arial", 28);
+                _floatingFont = Font.CreateDynamicFontFromOSFont(NyangrakResourcePaths.OsFallbackFontArial, 28);
 
             if (_floatingFont == null)
                 Debug.LogWarning("[VFXHelper] OS 한글 폰트를 찾지 못해 플로팅 텍스트를 생성할 수 없습니다.");
@@ -2883,6 +2964,7 @@ namespace Nyangrak
 
         private void Update()
         {
+            if (VFXHelper.IsGamePaused) return;
             _age += Time.unscaledDeltaTime;
             float progress = Mathf.Clamp01(_age / _duration);
             float eased = 1f - Mathf.Pow(1f - progress, 3f);
@@ -2969,6 +3051,8 @@ namespace Nyangrak
                 Destroy(gameObject);
                 return;
             }
+
+            if (VFXHelper.IsGamePaused) return;
 
             Camera camera = _camera != null ? _camera : (_camera = Camera.main);
 
@@ -3067,6 +3151,7 @@ namespace Nyangrak
 
         private void LateUpdate()
         {
+            if (VFXHelper.IsGamePaused) return;
             _age += Time.unscaledDeltaTime;
             float progress = Mathf.Clamp01(_age / _duration);
 
@@ -3131,6 +3216,7 @@ namespace Nyangrak
 
         private void LateUpdate()
         {
+            if (VFXHelper.IsGamePaused) return;
             _age += Time.unscaledDeltaTime;
             float progress = Mathf.Clamp01(_age / _duration);
 
@@ -3177,21 +3263,17 @@ namespace Nyangrak
         private LineRenderer[] _lines;
         private Material _material;
         private Color _color = Color.white;
-        private Light _light;
-        private float _startIntensity;
         private float _duration = 0.3f;
         private float _age;
         private Camera _camera;
         private bool _cleanedUp;
 
         public void Initialize(LineRenderer[] lines, Material material, Color color,
-            Light pulse, float duration)
+            float duration)
         {
             _lines = lines;
             _material = material;
             _color = color;
-            _light = pulse;
-            _startIntensity = pulse != null ? pulse.intensity : 0f;
             _duration = Mathf.Max(0.05f, duration);
             _age = 0f;
             _cleanedUp = false;
@@ -3200,6 +3282,7 @@ namespace Nyangrak
 
         private void LateUpdate()
         {
+            if (VFXHelper.IsGamePaused) return;
             _age += Time.unscaledDeltaTime;
             float progress = Mathf.Clamp01(_age / _duration);
 
@@ -3224,11 +3307,6 @@ namespace Nyangrak
                     lr.startColor = cStart;
                     lr.endColor = cEnd;
                 }
-            }
-
-            if (_light != null)
-            {
-                _light.intensity = _startIntensity * fade * (0.4f + 0.6f * flicker);
             }
 
             if (progress >= 1f) Cleanup();
@@ -3258,14 +3336,20 @@ namespace Nyangrak
         private Light _light;
         private float _startIntensity;
         private float _duration = 0.16f;
+        private float _flickerCycles;
         private float _age;
         private bool _finished;
 
         public void Initialize(Light targetLight, float startIntensity, float duration)
+            => Initialize(targetLight, startIntensity, duration, 0f);
+
+        public void Initialize(Light targetLight, float startIntensity, float duration,
+            float flickerCycles)
         {
             _light = targetLight;
             _startIntensity = startIntensity;
             _duration = Mathf.Max(0.02f, duration);
+            _flickerCycles = Mathf.Max(0f, flickerCycles);
             _age = 0f;
             _finished = false;
         }
@@ -3294,9 +3378,16 @@ namespace Nyangrak
                 return;
             }
 
+            if (VFXHelper.IsGamePaused) return;
+
             _age += Time.unscaledDeltaTime;
             float progress = Mathf.Clamp01(_age / _duration);
-            _light.intensity = _startIntensity * (1f - progress);
+            float fade = 1f - progress;
+            if (_flickerCycles > 0f)
+            {
+                fade *= 0.4f + 0.6f * Mathf.Abs(Mathf.Sin(progress * Mathf.PI * _flickerCycles));
+            }
+            _light.intensity = _startIntensity * fade;
 
             if (progress >= 1f && !_finished)
             {
@@ -3350,6 +3441,7 @@ namespace Nyangrak
 
         private void Update()
         {
+            if (VFXHelper.IsGamePaused) return;
             _elapsed += Time.unscaledDeltaTime;
             float p = Mathf.Clamp01(_elapsed / _duration);
 
@@ -3483,6 +3575,7 @@ namespace Nyangrak
 
         private void Update()
         {
+            if (VFXHelper.IsGamePaused) return;
             _age += Time.unscaledDeltaTime;
 
             float lastDelay = 0f;
@@ -3632,6 +3725,7 @@ namespace Nyangrak
 
         private void Update()
         {
+            if (VFXHelper.IsGamePaused) return;
             _age += Time.unscaledDeltaTime;
             float progress = Mathf.Clamp01(_age / _duration);
 
@@ -3738,6 +3832,7 @@ namespace Nyangrak
 
         private void Update()
         {
+            if (VFXHelper.IsGamePaused) return;
             _age += Time.unscaledDeltaTime;
             float progress = Mathf.Clamp01(_age / _duration);
             float eased = 1f - Mathf.Pow(1f - progress, 3f);
@@ -3824,6 +3919,7 @@ namespace Nyangrak
 
         private void Update()
         {
+            if (VFXHelper.IsGamePaused) return;
             _age += Time.unscaledDeltaTime;
             float progress = Mathf.Clamp01(_age / _duration);
 
@@ -3924,6 +4020,7 @@ namespace Nyangrak
 
         private void Update()
         {
+            if (VFXHelper.IsGamePaused) return;
             _age += Time.unscaledDeltaTime;
             float progress = Mathf.Clamp01(_age / _duration);
 
@@ -4015,6 +4112,7 @@ namespace Nyangrak
 
         private void Update()
         {
+            if (VFXHelper.IsGamePaused) return;
             _age += Time.unscaledDeltaTime;
             float progress = Mathf.Clamp01(_age / _duration);
 
@@ -4095,6 +4193,7 @@ namespace Nyangrak
 
         private void Update()
         {
+            if (VFXHelper.IsGamePaused) return;
             _age += Time.unscaledDeltaTime;
             float progress = Mathf.Clamp01(_age / _duration);
             float travel = Mathf.Lerp(0f, 2.2f, progress);
@@ -4189,6 +4288,7 @@ namespace Nyangrak
 
         private void Update()
         {
+            if (VFXHelper.IsGamePaused) return;
             _age += Time.unscaledDeltaTime;
             _angle += _spinDegPerSecond * Time.unscaledDeltaTime;
 
@@ -4285,6 +4385,7 @@ namespace Nyangrak
 
         private void Update()
         {
+            if (VFXHelper.IsGamePaused) return;
             _age += Time.unscaledDeltaTime;
             float progress = Mathf.Clamp01(_age / _duration);
             Apply(progress);
@@ -4348,6 +4449,7 @@ namespace Nyangrak
         private void Update()
         {
             if (Mathf.Abs(_degreesPerSecond) < 0.01f) return;
+            if (VFXHelper.IsGamePaused) return;
             transform.Rotate(_axis, _degreesPerSecond * Time.unscaledDeltaTime, Space.Self);
         }
     }
@@ -4366,8 +4468,32 @@ namespace Nyangrak
 
         private void Update()
         {
+            if (VFXHelper.IsGamePaused) return;
             _age += Time.unscaledDeltaTime;
             if (_age >= _lifetime) Destroy(gameObject);
+        }
+    }
+
+    /// <summary>
+    /// Unscaled-time delayed destroy for unscaled particle/effect roots. Unlike
+    /// Object.Destroy(go, delay) this freezes while the game is paused and stays aligned
+    /// with HitStop instead of drifting on scaled time.
+    /// </summary>
+    public sealed class VfxUnscaledAutoDestroy : MonoBehaviour
+    {
+        private float _remaining;
+
+        public void Initialize(float lifetime)
+        {
+            _remaining = Mathf.Max(0f, lifetime);
+        }
+
+        private void Update()
+        {
+            if (VFXHelper.IsGamePaused) return;
+
+            _remaining -= Time.unscaledDeltaTime;
+            if (_remaining <= 0f) Destroy(gameObject);
         }
     }
 }

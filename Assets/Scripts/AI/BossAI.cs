@@ -42,6 +42,34 @@ namespace Nyangrak
         [Tooltip("돌진 중 벽에 부딪혔을 때 기절 시간(초).")]
         public float wallStunDuration = 1.8f;
 
+        [Header("패턴 세부 튜닝 / 경로")]
+        [Tooltip("전투 시작 직전 첫 패턴까지 대기하는 시간(초).")]
+        [SerializeField] private float initialDelay = 0.4f;
+        [Tooltip("펀치 패턴에서 사거리까지 접근을 시도하는 최대 시간(초).")]
+        [SerializeField] private float maxApproachTime = 4f;
+        [Tooltip("펀치 적중 시 플레이어에게 가하는 넉백 속도.")]
+        [SerializeField] private float punchKnockback = 9f;
+        [Tooltip("펀치 적중 시 플레이어 기절 시간(초).")]
+        [SerializeField] private float punchStunDuration = 0.15f;
+        [Tooltip("펀치 강타 후 다음 패턴까지 회복 대기 시간(초).")]
+        [SerializeField] private float punchRecoveryWait = 0.35f;
+        [Tooltip("돌진 적중 시 플레이어에게 가하는 넉백 속도.")]
+        [SerializeField] private float chargeKnockback = 15f;
+        [Tooltip("돌진 적중 시 플레이어 기절 시간(초).")]
+        [SerializeField] private float chargeStunDuration = 0.2f;
+        [Tooltip("숨고르기 중 이동 속도 배율 (moveSpeed * 이 값).")]
+        [SerializeField] private float restMoveSpeedFactor = 0.55f;
+        [Tooltip("숨고르기 중 추격을 시작하는 거리 배율 (punchRange * 이 값).")]
+        [SerializeField] private float restDistanceFactor = 0.9f;
+        [Tooltip("Phase 2 호위대 소환 시 보장할 최소 감지 거리.")]
+        [SerializeField] private float summonMinDetectRange = 36f;
+        [Tooltip("중간 보스 보틀캡 분산 드롭 최대 픽업 수.")]
+        [SerializeField] private int bossDropScatterCount = 4;
+        [Tooltip("NavMesh 경로 재계산 최소 간격(초).")]
+        [SerializeField] private float repathInterval = 0.14f;
+        [Tooltip("목적지가 이 거리(m) 이상 바뀌면 즉시 재경로를 요청한다.")]
+        [SerializeField] private float repathMoveThreshold = 0.35f;
+
         [Header("페이즈 / 경직 규칙")]
         [Tooltip("HP 비율이 이 값 이하가 되면 Phase 2(도핑 츄르 폭주)로 진입한다.")]
         [Range(0.05f, 0.95f)]
@@ -93,6 +121,7 @@ namespace Nyangrak
         private const float MissingPlayerSearchInterval = 0.5f;
 
         private readonly RaycastHit[] _wallCastHits = new RaycastHit[16];
+        private readonly Collider[] _wallOverlapBuffer = new Collider[8];
 
         private NavMeshAgent _agent;
         private Collider[] _colliders;
@@ -112,11 +141,14 @@ namespace Nyangrak
         private float _staggerTimer;
         private float _staggerImmunityTimer;
         private float _nextPlayerSearchTime;
+        private float _nextRepathTime;
+        private Vector3 _lastDestination;
         private float _fallbackMoveAmount;
         private float _scriptedMoveSpeed;
         private Vector3 _knockbackVelocity;
         private bool _dead;
         private bool _aborted;
+        private bool _defeatedNotified;
         private bool _isAttackPatternActive;
         private int _patternIndex;
 
@@ -173,6 +205,19 @@ namespace Nyangrak
 
         private void OnDestroy()
         {
+            // 중간 보스가 살아있는 채로 파괴되면 구간 웨이브 카운트가 영구히 남지 않도록 통지한다.
+            if (!isFinalBoss && !_dead && !_defeatedNotified)
+            {
+                if (gameObject.scene.isLoaded &&
+                    GameManager.Instance != null && GameManager.Instance.CurrentState == GameState.Playing)
+                {
+                    _dead = true;
+                    CurrentHP = 0f;
+                    _defeatedNotified = true;
+                    _encounter?.NotifyMemberDefeated(this);
+                }
+            }
+
             if (_dangerMaterial != null)
             {
                 Destroy(_dangerMaterial);
@@ -244,7 +289,7 @@ namespace Nyangrak
         private IEnumerator CombatLoop()
         {
             // 패턴 진입 직전 한 박자 쉬어간다.
-            yield return new WaitForSeconds(0.4f);
+            if (initialDelay > 0f) yield return new WaitForSeconds(initialDelay);
 
             while (IsActive && IsAlive)
             {
@@ -292,9 +337,9 @@ namespace Nyangrak
         /// <summary>패턴 1: 묵직한 펀치 — 접근 후 전조(0.7초/speedMult) → 강타.</summary>
         private IEnumerator PunchPattern()
         {
-            // 1) 사거리까지 접근 (최대 4초)
+            // 1) 사거리까지 접근 (최대 maxApproachTime)
             float approachTimer = 0f;
-            while (IsActive && IsAlive && FlatDistanceToPlayer() > punchRange && approachTimer < 4f)
+            while (IsActive && IsAlive && FlatDistanceToPlayer() > punchRange && approachTimer < maxApproachTime)
             {
                 if (IsInterrupted())
                 {
@@ -358,13 +403,13 @@ namespace Nyangrak
                 {
                     float damage = IsPhase2 ? punchDamagePhase2 : punchDamage;
                     Vector3 hitPoint = _player.position + Vector3.up * 1.1f;
-                    Vector3 knockback = FlatDirectionToPlayer() * 9f;
+                    Vector3 knockback = FlatDirectionToPlayer() * punchKnockback;
                     bool parried = _playerController != null && _playerController.IsParryActive;
                     bool dodged = !parried && _playerController != null && _playerController.IsInvulnerable;
 
                     // 데미지 텍스트/피격 연출은 PlayerController.TakeDamage가 담당한다(중복 방지).
                     // 회피/반격 중에도 호출해야 PlayerController가 OnPerfectDodge/OnParrySuccess를 발동한다.
-                    _playerDamageable?.TakeDamage(damage, hitPoint, knockback, 0.15f, true);
+                    _playerDamageable?.TakeDamage(damage, hitPoint, knockback, punchStunDuration, true);
 
                     if (!parried && !dodged)
                     {
@@ -378,7 +423,7 @@ namespace Nyangrak
                 }
             }
 
-            yield return new WaitForSeconds(0.35f);
+            if (punchRecoveryWait > 0f) yield return new WaitForSeconds(punchRecoveryWait);
         }
 
         /// <summary>패턴 2: 배치기 돌진 — 경고선 0.85초/speedMult → 고속 돌진.</summary>
@@ -477,7 +522,7 @@ namespace Nyangrak
                     Vector3 hitPoint = _player.position + Vector3.up * 1.1f;
 
                     // 회피/반격 중에도 호출해 PlayerController가 Perfect Dodge / Parry를 처리하게 한다.
-                    _playerDamageable?.TakeDamage(chargeDamage, hitPoint, dir * 15f, 0.2f, true);
+                    _playerDamageable?.TakeDamage(chargeDamage, hitPoint, dir * chargeKnockback, chargeStunDuration, true);
 
                     if (parried)
                     {
@@ -536,7 +581,7 @@ namespace Nyangrak
             VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 3.0f, "지진 배치기!!", new Color(1f, 0.6f, 0.15f));
             SoundManager.Instance?.PlayBossRoar();
 
-            float telegraph = slamTelegraphDuration;
+            float telegraph = slamTelegraphDuration / Mathf.Max(0.01f, SpeedMult);
             yield return TimedWait(telegraph);
 
             ClearTelegraphAction();
@@ -590,9 +635,9 @@ namespace Nyangrak
                 if (_player != null)
                 {
                     FaceDirection(FlatDirectionToPlayer(), Time.deltaTime);
-                    if (FlatDistanceToPlayer() > punchRange * 0.9f)
+                    if (FlatDistanceToPlayer() > punchRange * restDistanceFactor)
                     {
-                        MoveTowards(_player.position, moveSpeed * 0.55f);
+                        MoveTowards(_player.position, moveSpeed * restMoveSpeedFactor * SpeedMult);
                     }
                     else
                     {
@@ -764,7 +809,7 @@ namespace Nyangrak
                 if (summon == null) continue;
 
                 if (!summon.gameObject.activeSelf) summon.gameObject.SetActive(true);
-                summon.detectRange = Mathf.Max(summon.detectRange, 36f);
+                summon.detectRange = Mathf.Max(summon.detectRange, summonMinDetectRange);
                 // 호위대는 1구간 레거시 카운트와 무관한 별도 적으로 취급한다.
                 summon.isZone1Enemy = false;
                 VFXHelper.SpawnSkillCastBurst(summon.transform.position, new Color(1f, 0.3f, 0.15f), 2.2f);
@@ -840,7 +885,11 @@ namespace Nyangrak
                 VFXHelper.SpawnImpactCraterFlash(transform.position, new Color(1f, 0.72f, 0.18f), 4.0f);
                 DropBottleCapScatter();
                 GameManager.Instance?.NotifyMiniBossDefeated(this);
-                _encounter?.NotifyMemberDefeated(this);
+                if (!_defeatedNotified)
+                {
+                    _defeatedNotified = true;
+                    _encounter?.NotifyMemberDefeated(this);
+                }
                 Destroy(gameObject, Mathf.Max(0.1f, minibossDestroyDelay));
             }
         }
@@ -854,6 +903,8 @@ namespace Nyangrak
             {
                 if (summon == null) continue;
 
+                // 진행 중인 공격 코루틴까지 명시적으로 정지해 항복 연출 중 피해가 발생하지 않게 한다.
+                summon.StopAllCoroutines();
                 summon.enabled = false;
 
                 NavMeshAgent summonAgent = summon.GetComponent<NavMeshAgent>();
@@ -883,18 +934,19 @@ namespace Nyangrak
             }
         }
 
-        /// <summary>중간 보스 처치 보상: 보틀캡을 4개 픽업으로 쪼개 주변에 뿌린다.</summary>
+        /// <summary>중간 보스 처치 보상: 보틀캡을 여러 픽업으로 쪼개 주변에 뿌린다.</summary>
         private void DropBottleCapScatter()
         {
             if (bottleCapDrop <= 0) return;
 
-            const int PickupCount = 4;
-            int baseValue = bottleCapDrop / PickupCount;
-            int remainder = bottleCapDrop - baseValue * PickupCount;
+            int maxPickups = Mathf.Max(1, bossDropScatterCount);
+            int pickupCount = Mathf.Clamp(bottleCapDrop, 1, maxPickups);
+            int baseValue = bottleCapDrop / pickupCount;
+            int remainder = bottleCapDrop - baseValue * pickupCount;
 
-            for (int i = 0; i < PickupCount; i++)
+            for (int i = 0; i < pickupCount; i++)
             {
-                float angle = (i / (float)PickupCount) * Mathf.PI * 2f + Random.Range(-0.35f, 0.35f);
+                float angle = (i / (float)pickupCount) * Mathf.PI * 2f + Random.Range(-0.35f, 0.35f);
                 Vector3 dropPos = transform.position + new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle)) * 1.2f;
                 int value = baseValue + (i == 0 ? remainder : 0);
                 GameManager.Instance?.SpawnBottleCapDrop(dropPos, Mathf.Max(1, value));
@@ -928,7 +980,15 @@ namespace Nyangrak
             {
                 _agent.isStopped = false;
                 _agent.speed = speed;
-                _agent.SetDestination(destination);
+
+                float threshold = Mathf.Max(0f, repathMoveThreshold);
+                if (Time.time >= _nextRepathTime ||
+                    (destination - _lastDestination).sqrMagnitude > threshold * threshold)
+                {
+                    _nextRepathTime = Time.time + Mathf.Max(0f, repathInterval);
+                    _lastDestination = destination;
+                    _agent.SetDestination(destination);
+                }
             }
             else
             {
@@ -949,8 +1009,8 @@ namespace Nyangrak
             _scriptedMoveSpeed = 0f;
             if (AgentReady)
             {
-                _agent.isStopped = true;
-                _agent.ResetPath();
+                if (!_agent.isStopped) _agent.isStopped = true;
+                if (_agent.hasPath || _agent.pathPending) _agent.ResetPath();
             }
         }
 
@@ -1267,7 +1327,27 @@ namespace Nyangrak
             if (!found) return false;
 
             // 구가 살짝 빗나간 얇은 지오메트리로 허위 벽슬램이 나지 않도록 접촉 지점이 실제로 고체인지 재확인한다.
-            return Physics.CheckSphere(wallHit.point, 0.1f, ~0, QueryTriggerInteraction.Ignore);
+            // 동적 액터(플레이어/적/아군/픽업)나 보스 자신의 콜라이더는 고체 판정에서 제외한다.
+            int overlapCount = Physics.OverlapSphereNonAlloc(
+                wallHit.point,
+                0.1f,
+                _wallOverlapBuffer,
+                ~0,
+                QueryTriggerInteraction.Ignore);
+
+            for (int i = 0; i < overlapCount; i++)
+            {
+                Collider overlap = _wallOverlapBuffer[i];
+                if (overlap == null) continue;
+
+                Transform overlapTransform = overlap.transform;
+                if (overlapTransform == transform || overlapTransform.IsChildOf(transform)) continue;
+                if (NyangrakCollisionFilter.IsDynamicActorCollider(overlap)) continue;
+
+                return true;
+            }
+
+            return false;
         }
 
         private void NotifyHealth()

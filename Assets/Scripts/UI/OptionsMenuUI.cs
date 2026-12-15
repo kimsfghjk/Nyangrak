@@ -29,10 +29,12 @@ namespace Nyangrak
         private static readonly Color ToggleOffColor = new Color(0.20f, 0.22f, 0.29f, 1f);
 
         private GameManager _gm;
-        private bool _subscribed;
+        private GameManager _subscribedGm;
+        private bool _settingsSubscribed;
         private bool _built;
         private bool _suppressCallbacks;
         private bool _wasOpen;
+        private int _openFrame = -1;
 
         private NyangrakUIKit.UIPanelTarget _panelTarget;
         private RectTransform _panelRt;
@@ -72,6 +74,7 @@ namespace Nyangrak
         private Text _fpsCapValueText;
 
         // ── 하단 액션 버튼 ──
+        private Button _resumeButton;
         private Text _resumeButtonText;
         private Button _restartButton;
         private Button _quitButton;
@@ -122,31 +125,41 @@ namespace Nyangrak
 
         private void Subscribe()
         {
-            if (!_subscribed)
+            if (!_settingsSubscribed)
             {
+                // 중복 구독을 원천 차단하고 항상 1개만 유지한다.
+                GameSettings.OnSettingsChanged -= RefreshAllWidgets;
                 GameSettings.OnSettingsChanged += RefreshAllWidgets;
-                if (_gm == null) _gm = GameManager.Instance;
-                if (_gm != null)
-                {
-                    _gm.OnStateChanged += ApplyState;
-                    _subscribed = true;
-                }
+                _settingsSubscribed = true;
             }
-            else if (_gm == null)
+
+            if (_gm == null) _gm = GameManager.Instance;
+            if (_gm == null) return;
+
+            if (_subscribedGm == _gm) return;
+            if (_subscribedGm != null)
             {
-                _gm = GameManager.Instance;
-                if (_gm != null) _gm.OnStateChanged += ApplyState;
+                _subscribedGm.OnStateChanged -= ApplyState;
             }
+
+            _gm.OnStateChanged -= ApplyState;
+            _gm.OnStateChanged += ApplyState;
+            _subscribedGm = _gm;
         }
 
         private void Unsubscribe()
         {
-            GameSettings.OnSettingsChanged -= RefreshAllWidgets;
-            if (_gm != null)
+            if (_settingsSubscribed)
             {
-                _gm.OnStateChanged -= ApplyState;
+                GameSettings.OnSettingsChanged -= RefreshAllWidgets;
+                _settingsSubscribed = false;
             }
-            _subscribed = false;
+
+            if (_subscribedGm != null)
+            {
+                _subscribedGm.OnStateChanged -= ApplyState;
+                _subscribedGm = null;
+            }
         }
 
         private static string GetPauseKeyLabel()
@@ -169,6 +182,8 @@ namespace Nyangrak
 
                 if (!_wasOpen)
                 {
+                    _openFrame = Time.frameCount;
+                    ClearToast();
                     _openElapsed = 0f;
                     if (_dimImage != null)
                     {
@@ -181,29 +196,68 @@ namespace Nyangrak
                         _cardRoot.localScale = Vector3.one * (_cachedFitScale * 0.90f);
                     }
                 }
+
+                SelectDefaultFocus();
             }
             else
             {
                 DisarmQuitConfirm();
+                ClearToast();
                 if (EventSystem.current != null) EventSystem.current.SetSelectedGameObject(null);
             }
 
             _wasOpen = open;
         }
 
+        private void ClearToast()
+        {
+            _toastTimer = 0f;
+            if (_toastCg != null) _toastCg.alpha = 0f;
+        }
+
+        private void SelectDefaultFocus()
+        {
+            if (EventSystem.current == null) return;
+            Selectable focus = _resumeButton;
+            if (focus != null && focus.interactable && focus.gameObject.activeInHierarchy)
+            {
+                EventSystem.current.SetSelectedGameObject(focus.gameObject);
+            }
+        }
+
         private void Update()
         {
-            if (_gm == null)
+            GameManager currentGm = GameManager.Instance;
+            if (currentGm != _gm)
             {
-                _gm = GameManager.Instance;
+                if (_subscribedGm != null && _subscribedGm != currentGm)
+                {
+                    _subscribedGm.OnStateChanged -= ApplyState;
+                    _subscribedGm = null;
+                }
+
+                _gm = currentGm;
                 if (_gm != null)
                 {
                     Subscribe();
+                    RefreshAllWidgets();
                     ApplyState(_gm.CurrentState);
                 }
             }
 
             if (_panelTarget == null || !_panelTarget.IsVisible) return;
+
+            // ESC/Start는 GameManager의 Pause 토글이 전담하고, 여기서는 게임패드 Cancel(East)만 처리한다.
+            if (_wasOpen && Time.frameCount != _openFrame &&
+                NyangrakInput.UiCancelPressed && !NyangrakInput.PausePressed)
+            {
+                if (_gm == null) _gm = GameManager.Instance;
+                if (_gm != null)
+                {
+                    _gm.CloseOptions();
+                    return;
+                }
+            }
 
             float dt = Time.unscaledDeltaTime;
             UpdateResponsiveScale(false);
@@ -559,6 +613,7 @@ namespace Nyangrak
                 $"계속하기 [{pauseKey}]", 22, -0.10f, out _resumeButtonText);
             SetLeftMiddle(resumeBtn.transform as RectTransform, 6f, 0f, 268f, 64f);
             resumeBtn.onClick.AddListener(OnResumeClicked);
+            _resumeButton = resumeBtn;
 
             // 2. 처음부터 다시
             _restartButton = NyangrakUIKit.CreateComicButton(
@@ -814,7 +869,7 @@ namespace Nyangrak
             NyangrakUIKit.StretchFull(valueText.rectTransform, 6f, 2f, 6f, 2f);
 
             // 좌/우 화살표 버튼
-            Button prevBtn = BuildArrowButton(row, "PrevBtn", "◀", new Vector2(-246f, 0f), onPrev);
+            Button prevBtn = BuildArrowButton(row, "PrevBtn", "<", new Vector2(-246f, 0f), onPrev);
             Button nextBtn = BuildArrowButton(row, "NextBtn", "▶", new Vector2(-4f, 0f), onNext);
             _ = prevBtn;
             _ = nextBtn;

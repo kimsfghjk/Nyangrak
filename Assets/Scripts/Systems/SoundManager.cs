@@ -16,15 +16,20 @@ namespace Nyangrak
     {
         private const int SampleRate = 44100;
         private const float TwoPi = Mathf.PI * 2f;
-        private const int SfxPoolSize = 12;
-        private const float RetriggerCooldown = 0.035f;
-        private const float CatMeowCooldown = 0.08f;
 
         public static SoundManager Instance { get; private set; }
 
         [Header("Mix")]
         [Range(0f, 1f)] public float masterVolume = 0.85f;
         [Range(0f, 1f)] public float sfxVolume = 1f;
+
+        [Header("Pool & Throttles")]
+        [Tooltip("일반 타격/효과음용 원샷 AudioSource 풀 크기. 콤보 다층 타격이 겹쳐도 고갈되지 않도록 넉넉히 유지한다.")]
+        [SerializeField] private int sfxPoolSize = 18;
+        [Tooltip("같은 단발 큐의 연속 재트리거 최소 간격(초).")]
+        [SerializeField] private float retriggerCooldown = 0.035f;
+        [Tooltip("고양이 울음 큐 전용 재트리거 최소 간격(초).")]
+        [SerializeField] private float catMeowCooldown = 0.08f;
 
         [Header("Hit Impact Feel")]
         [Tooltip("콤보 단계마다 올려 붙이는 타격음 피치 보너스.")]
@@ -38,6 +43,22 @@ namespace Nyangrak
         [Tooltip("헤비/처형 타격 전용 재트리거 가드(초). 라이트 히트 쿨다운보다 짧아야 헤비 타격이 삼켜지지 않는다.")]
         [SerializeField] private float heavyHitThrottle = 0.018f;
 
+        [Header("Hit Impact Headroom")]
+        [Tooltip("PlayHitImpact 한 번에서 겹치는 모든 레이어의 합산 게인 상한(AudioListener.volume 적용 전).")]
+        [SerializeField] private float hitImpactMaxAggregateGain = 1.35f;
+        [Tooltip("날카로운 타격 스냅 레이어 게인.")]
+        [SerializeField] private float hitImpactSnapGain = 0.86f;
+        [Tooltip("묵직한 펀치 바디 레이어 게인.")]
+        [SerializeField] private float hitImpactBodyGain = 0.62f;
+        [Tooltip("헤비 크런치 레이어 게인.")]
+        [SerializeField] private float hitImpactCrunchGain = 0.68f;
+        [Tooltip("헤비 서브 베이스 쿵 레이어 게인.")]
+        [SerializeField] private float hitImpactSubGain = 0.48f;
+        [Tooltip("처형 전용 KO 크런치 레이어 게인.")]
+        [SerializeField] private float hitImpactKillCrunchGain = 0.78f;
+        [Tooltip("처형 전용 팜 스트라이크 레이어 게인.")]
+        [SerializeField] private float hitImpactKillPalmGain = 0.70f;
+
         /// <summary>
         /// 모든 SFX AudioClip을 직접 참조로 보관하는 오디오 라이브러리 카탈로그.
         /// 비워 두면 Resources.Load(NyangrakResourcePaths.AudioLibraryAssetPath)로 자동 로드하고,
@@ -47,10 +68,20 @@ namespace Nyangrak
         [SerializeField] private AudioLibraryAsset audioLibrary;
 
         private AudioSource[] _sfxPool;
-        private AudioSource _stepSource;
+        private AudioSource _prioritySource;
+        private AudioSource[] _stepSources;
         private int _nextPoolIndex;
+        private int _nextStepSourceIndex;
         // 절차 합성 "폴백" 클립만 추적한다. Resources 오디오 에셋은 절대 넣지 않는다.
         private readonly List<AudioClip> _ownedClips = new List<AudioClip>(8);
+
+        // 카탈로그에 없어 Resources/SFX 폴백으로 넘어간 큐를 큐당 1회만 경고하기 위한 기록.
+        private readonly HashSet<string> _warnedMissingCatalogCues = new HashSet<string>();
+
+        // PlayHitImpact 레이어 임시 버퍼(최대 6층: 스냅 + 바디 + 크런치 + 서브 + 처형 2층).
+        private readonly AudioClip[] _hitLayerClips = new AudioClip[6];
+        private readonly float[] _hitLayerVolumes = new float[6];
+        private readonly float[] _hitLayerPitches = new float[6];
 
         // AudioLibrary 카탈로그에서 직접 참조로 해결된 클립 수 (빌드 요약 로그에 사용).
         private int LoadedResourceClipCount;
@@ -155,17 +186,19 @@ namespace Nyangrak
         }
 
         /// <summary>
-        /// Creates the dedicated child "SFX_AudioPool" with 12 pooled one-shot sources plus
-        /// one step source, so layered cues never starve each other and a random footstep
-        /// pitch can never bend a long laser cue.
+        /// Creates the dedicated child "SFX_AudioPool" with pooled one-shot sources, one
+        /// protected priority source for long/fanfare cues, and a two-source step ring so
+        /// layered cues never starve each other and overlapping footsteps cannot bend the
+        /// pitch of the previous step.
         /// </summary>
         private void BuildSourcePool()
         {
             GameObject poolRoot = new GameObject("SFX_AudioPool");
             poolRoot.transform.SetParent(transform, false);
 
-            _sfxPool = new AudioSource[SfxPoolSize];
-            for (int i = 0; i < SfxPoolSize; i++)
+            int poolSize = Mathf.Max(1, sfxPoolSize);
+            _sfxPool = new AudioSource[poolSize];
+            for (int i = 0; i < poolSize; i++)
             {
                 AudioSource source = poolRoot.AddComponent<AudioSource>();
                 ConfigureSource(source, i == 0 ? 32 : 64 + i);
@@ -174,8 +207,18 @@ namespace Nyangrak
 
             _nextPoolIndex = 0;
 
-            _stepSource = poolRoot.AddComponent<AudioSource>();
-            ConfigureSource(_stepSource, 64);
+            // 보스 포효·승리 팬파레·게임오버 등 긴 큐 전용. 풀 고갈의 영향을 받지 않는다.
+            _prioritySource = poolRoot.AddComponent<AudioSource>();
+            ConfigureSource(_prioritySource, 16);
+
+            _stepSources = new AudioSource[2];
+            for (int i = 0; i < _stepSources.Length; i++)
+            {
+                AudioSource stepSource = poolRoot.AddComponent<AudioSource>();
+                ConfigureSource(stepSource, 64);
+                _stepSources[i] = stepSource;
+            }
+            _nextStepSourceIndex = 0;
         }
 
         private static void ConfigureSource(AudioSource source, int priority)
@@ -256,13 +299,13 @@ namespace Nyangrak
         /// <summary>Laser zap with the iconic high-pitched cat hiss layered on top.</summary>
         public void PlayLaser()
         {
-            PlayWithPitch(Pick(_laser), 0.82f, Random.Range(0.96f, 1.04f));
+            PlayPriority(Pick(_laser), 0.82f, Random.Range(0.96f, 1.04f));
             PlayMeowLayer(0.36f, 1.28f, 1.42f);
         }
 
         public void PlayBellySlam()
         {
-            PlayWithPitch(Pick(_slam), 0.90f, Random.Range(0.88f, 0.96f));
+            PlayPriority(Pick(_slam), 0.90f, Random.Range(0.88f, 0.96f));
             PlayWithPitch(Pick(_heavyBoom), 0.58f, Random.Range(0.95f, 1.02f));
         }
 
@@ -271,7 +314,7 @@ namespace Nyangrak
             // 파워업 차임(perfect_dodge_1) 위로 고양이 소환 합창을 얹는다.
             AudioClip chime = At(_perfectDodge.Clips, 1);
             if (chime == null) chime = _perfectDodge.Fallback;
-            PlayWithPitch(chime, 0.65f, 1.08f);
+            PlayPriority(chime, 0.65f, 1.08f);
 
             PlayMeowLayer(0.54f, 0.90f, 1.25f);
             StartCoroutine(SwarmMeowChorus());
@@ -338,32 +381,61 @@ namespace Nyangrak
             // 콤보가 이어질수록 타격음이 조금씩 위로 올라가며 점점 날카로워진다.
             float comboLift = Mathf.Min(maxComboPitchBonus, Mathf.Max(0, comboCount - 1) * comboPitchStep);
 
+            // 레이어를 먼저 모은 뒤 합산 게인을 상한 이하로 정규화해 다층 타격의 클리핑을 막는다.
+            int layerCount = 0;
+
             // 레이어 1 — 모든 타격이 공유하는 날카로운 타격 스냅.
-            PlayWithPitch(Pick(_hit),
-                Mathf.Lerp(0.74f, 0.92f, Mathf.Clamp01((power - 0.4f) / 1.0f)),
+            QueueHitLayer(ref layerCount, Pick(_hit), hitImpactSnapGain,
                 Random.Range(0.95f, 1.03f) + comboLift);
 
             // 레이어 2 — 미디엄 이상 타격에 얹히는 묵직한 펀치 바디.
             if (power >= mediumHitIntensity)
             {
-                PlayWithPitch(Pick(_punch),
-                    Mathf.Lerp(0.42f, 0.72f, Mathf.Clamp01((power - mediumHitIntensity) / 0.7f)),
+                QueueHitLayer(ref layerCount, Pick(_punch), hitImpactBodyGain,
                     Random.Range(0.88f, 0.98f) + comboLift * 0.45f);
             }
 
             // 레이어 3 — 헤비 타격의 뼈 빠지는 크런치 + 서브 베이스 쿵.
             if (power >= heavyHitIntensity)
             {
-                PlayWithPitch(Pick(_heavyCrunch), 0.70f, Random.Range(0.92f, 1.04f) + comboLift * 0.35f);
-                PlayWithPitch(Pick(_heavyBoom), 0.50f, Random.Range(0.86f, 0.96f));
+                QueueHitLayer(ref layerCount, Pick(_heavyCrunch), hitImpactCrunchGain,
+                    Random.Range(0.92f, 1.04f) + comboLift * 0.35f);
+                QueueHitLayer(ref layerCount, Pick(_heavyBoom), hitImpactSubGain,
+                    Random.Range(0.86f, 0.96f));
             }
 
             // 레이어 4 — 처형 블로우 전용 "KO" 크런치 팝.
             if (isKill)
             {
-                PlayWithPitch(Pick(_heavyCrunch), 0.82f, Random.Range(1.06f, 1.16f));
-                PlayWithPitch(Pick(_punchHeavy), 0.76f, Random.Range(0.92f, 1.02f));
+                QueueHitLayer(ref layerCount, Pick(_heavyCrunch), hitImpactKillCrunchGain,
+                    Random.Range(1.06f, 1.16f));
+                QueueHitLayer(ref layerCount, Pick(_punchHeavy), hitImpactKillPalmGain,
+                    Random.Range(0.92f, 1.02f));
             }
+
+            float totalGain = 0f;
+            for (int i = 0; i < layerCount; i++) totalGain += _hitLayerVolumes[i];
+
+            float maxAggregateGain = Mathf.Max(0.05f, hitImpactMaxAggregateGain);
+            float headroomScale = totalGain > maxAggregateGain && totalGain > 0.0001f
+                ? maxAggregateGain / totalGain
+                : 1f;
+
+            for (int i = 0; i < layerCount; i++)
+            {
+                PlayWithPitch(_hitLayerClips[i], _hitLayerVolumes[i] * headroomScale, _hitLayerPitches[i]);
+            }
+        }
+
+        /// <summary>PlayHitImpact 레이어 버퍼에 한 층을 기록한다. 버퍼가 가득 차면 무시한다.</summary>
+        private void QueueHitLayer(ref int count, AudioClip clip, float volumeScale, float pitch)
+        {
+            if (clip == null || count >= _hitLayerClips.Length) return;
+
+            _hitLayerClips[count] = clip;
+            _hitLayerVolumes[count] = volumeScale;
+            _hitLayerPitches[count] = pitch;
+            count++;
         }
 
         public void PlayHit()
@@ -376,17 +448,17 @@ namespace Nyangrak
 
         public void PlayBossRoar()
         {
-            PlayWithPitch(Pick(_bossRoar), 0.86f, Random.Range(0.90f, 1.00f));
+            PlayPriority(Pick(_bossRoar), 0.86f, Random.Range(0.90f, 1.00f));
             PlayWithPitch(Pick(_heavyBoom), 0.52f, 0.88f);
         }
 
         public void PlayVictory()
         {
-            PlayWithPitch(Pick(_victory), 0.90f, 1.00f);
+            PlayPriority(Pick(_victory), 0.90f, 1.00f);
             PlayMeowLayer(0.38f, 1.12f, 1.20f);
         }
 
-        public void PlayGameOver() => PlayWithPitch(Pick(_gameOver), 0.88f, 1.00f);
+        public void PlayGameOver() => PlayPriority(Pick(_gameOver), 0.88f, 1.00f);
 
         public void PlayShopBuy()
         {
@@ -500,16 +572,16 @@ namespace Nyangrak
             PlayWithPitch(Pick(_heavyCrunch), 0.76f, Random.Range(0.95f, 1.05f));
         }
 
-        public void PlayZoneClear() => PlayWithPitch(Pick(_zoneClear), 0.82f, 1.00f);
+        public void PlayZoneClear() => PlayPriority(Pick(_zoneClear), 0.82f, 1.00f);
 
         /// <summary>
-        /// Ambient / dying-cat meow. Shared 0.08s cooldown so a chorus of calls cannot
+        /// Ambient / dying-cat meow. Shared cooldown so a chorus of calls cannot
         /// stack into clipping.
         /// </summary>
         public void PlayCatMeow(float pitchMin = 0.92f, float pitchMax = 1.15f)
         {
             float now = Time.unscaledTime;
-            if (now - _lastCatMeowTime < CatMeowCooldown) return;
+            if (now - _lastCatMeowTime < Mathf.Max(0f, catMeowCooldown)) return;
             _lastCatMeowTime = now;
 
             PlayMeowLayer(0.54f, pitchMin, pitchMax);
@@ -527,26 +599,33 @@ namespace Nyangrak
         }
 
         /// <summary>Returns false when the same cue was triggered within the throttle window.</summary>
-        private static bool TryThrottle(ref float lastTime)
+        private bool TryThrottle(ref float lastTime)
         {
             float now = Time.unscaledTime;
-            if (now - lastTime < RetriggerCooldown) return false;
+            if (now - lastTime < Mathf.Max(0f, retriggerCooldown)) return false;
             lastTime = now;
             return true;
         }
 
         /// <summary>
-        /// Footsteps run on the dedicated step source so their random pitch never
-        /// shifts a long one-shot (laser, victory, boss roar) that is still playing.
+        /// Footsteps alternate across a two-source ring so an overlapping landing cannot
+        /// bend the pitch of the previous step, and their random pitch never shifts a
+        /// long one-shot (laser, victory, boss roar) that is still playing.
         /// </summary>
         private void PlayStep(AudioClip clip, float volumeScale, float minPitch, float maxPitch)
         {
-            if (clip == null || _stepSource == null) return;
+            if (clip == null || _stepSources == null || _stepSources.Length == 0) return;
             EnsureClipAudioLoaded(clip);
             float volume = Mathf.Clamp01(volumeScale * masterVolume * sfxVolume);
             if (volume <= 0.0001f) return;
-            _stepSource.pitch = Random.Range(minPitch, maxPitch);
-            _stepSource.PlayOneShot(clip, volume);
+
+            int index = _nextStepSourceIndex % _stepSources.Length;
+            _nextStepSourceIndex = (_nextStepSourceIndex + 1) % _stepSources.Length;
+            AudioSource source = _stepSources[index];
+            if (source == null) return;
+
+            source.pitch = Random.Range(minPitch, maxPitch);
+            source.PlayOneShot(clip, volume);
         }
 
         private void Play(AudioClip clip, float volumeScale)
@@ -563,6 +642,28 @@ namespace Nyangrak
 
             AudioSource source = RentPooledSource();
             if (source == null) return;
+
+            source.pitch = Mathf.Clamp(pitch, 0.1f, 3f);
+            source.PlayOneShot(clip, volume);
+        }
+
+        /// <summary>
+        /// Plays long fanfare/boss cues on the dedicated priority source so rapid combo
+        /// layers cycling through the regular pool can never interrupt or steal them.
+        /// </summary>
+        private void PlayPriority(AudioClip clip, float volumeScale, float pitch)
+        {
+            if (clip == null) return;
+            EnsureClipAudioLoaded(clip);
+            float volume = Mathf.Clamp01(volumeScale * masterVolume * sfxVolume);
+            if (volume <= 0.0001f) return;
+
+            AudioSource source = _prioritySource;
+            if (source == null)
+            {
+                PlayWithPitch(clip, volumeScale, pitch);
+                return;
+            }
 
             source.pitch = Mathf.Clamp(pitch, 0.1f, 3f);
             source.PlayOneShot(clip, volume);
@@ -651,6 +752,7 @@ namespace Nyangrak
         {
             _ownedClips.Clear();
             _allGroups.Clear();
+            _warnedMissingCatalogCues.Clear();
             LoadedResourceClipCount = 0;
 
             // 인스펙터에 연결되지 않았으면 Resources에서 오디오 라이브러리 카탈로그를 자동 로드한다.
@@ -747,6 +849,12 @@ namespace Nyangrak
                     resolved = valid.ToArray();
                     LoadedResourceClipCount += resolved.Length;
                 }
+            }
+
+            // 카탈로그가 있는데도 큐가 없거나 유효 클립이 0개면 누락을 큐당 한 번만 경고한다.
+            if (resolved.Length == 0 && audioLibrary != null && _warnedMissingCatalogCues.Add(cueId))
+            {
+                Debug.LogWarning($"[SoundManager] AudioLibrary '{audioLibrary.name}'에 큐 '{cueId}'의 유효한 클립이 없어 Resources/SFX 폴백으로 진행합니다.");
             }
 
             // 2순위: 카탈로그가 커버하지 않는 큐만 Resources/SFX 문자열 폴백.
@@ -1332,171 +1440,6 @@ namespace Nyangrak
         }
 
         // ------------------------------------------------------------------
-        // Kung Fu (냥권) — wind-whip kick, chi palm boom, bronze gong parry
-        // ------------------------------------------------------------------
-
-        private AudioClip BuildKungFuKick(float[] scratch, System.Random rng)
-        {
-            const float duration = 0.24f;
-            SampleBuffer buffer = RentBuffer(scratch, duration);
-            float whooshPhase = 0f;
-            float noiseState = 0f;
-
-            for (int i = 0; i < buffer.Length; i++)
-            {
-                float t = i / (float)SampleRate;
-                float progress = t / duration;
-
-                // 발차기 궤적을 그리는 바람 휘슬: 좁은 대역 노이즈가 위로 스윕한다.
-                float sweep = Mathf.Lerp(900f, 3400f, Mathf.Clamp01(progress * 1.6f));
-                float whistle = LowPass(ref noiseState, Noise(rng), sweep) *
-                                Mathf.Clamp01(progress / 0.10f) *
-                                Mathf.Exp(-progress * 2.6f) * 0.55f;
-                buffer[i] += whistle;
-
-                float whooshFreq = Mathf.Lerp(320f, 120f, Mathf.Clamp01(progress * 1.9f));
-                whooshPhase += whooshFreq / SampleRate;
-                buffer[i] += Mathf.Sin(whooshPhase * TwoPi) *
-                             Mathf.Clamp01(progress / 0.06f) *
-                             Mathf.Exp(-progress * 3.4f) * 0.24f;
-            }
-
-            // 0.09s 지점의 날카로운 발차기 임팩트.
-            int start = Mathf.RoundToInt(0.09f * SampleRate);
-            int length = Mathf.RoundToInt(0.14f * SampleRate);
-            float thumpPhase = 0f;
-            float snapPhase = 0f;
-            float crackState = 0f;
-            float crackStateAlpha = LowPassAlpha(7200f);
-            float clothState = 0f;
-            float clothStateAlpha = LowPassAlpha(1500f);
-
-            for (int i = 0; i < length; i++)
-            {
-                int index = start + i;
-                if (index >= buffer.Length) break;
-
-                float t = i / (float)SampleRate;
-
-                float thumpFreq = Mathf.Lerp(210f, 62f, Mathf.Clamp01(t * 26f));
-                thumpPhase += thumpFreq / SampleRate;
-                float thump = Mathf.Sin(thumpPhase * TwoPi) * Mathf.Exp(-t * 38f) * 0.95f;
-
-                // "짝!" 하는 단단한 크래크: 고역 노이즈 + 금속성 사인.
-                float crack = LowPassFast(ref crackState, Noise(rng), crackStateAlpha) * Mathf.Exp(-t * 120f) * 0.85f;
-                snapPhase += 2350f / SampleRate;
-                float snap = Mathf.Sin(snapPhase * TwoPi) * Mathf.Exp(-t * 130f) * 0.45f;
-
-                float cloth = LowPassFast(ref clothState, Noise(rng), clothStateAlpha) * Mathf.Exp(-t * 55f) * 0.30f;
-
-                buffer[index] += thump + crack + snap + cloth;
-            }
-
-            return MakeClip("SFX_KungFuKick", buffer, 0.92f);
-        }
-
-        private AudioClip BuildKungFuPalm(float[] scratch, System.Random rng)
-        {
-            const float duration = 0.42f;
-            SampleBuffer buffer = RentBuffer(scratch, duration);
-
-            float boomState = 0f;
-            float boomStateAlpha = LowPassAlpha(260f);
-            float boomPhase = 0f;
-            float airState = 0f;
-
-            for (int i = 0; i < buffer.Length; i++)
-            {
-                float t = i / (float)SampleRate;
-                float progress = t / duration;
-
-                // 장풍의 저역 압력: 95Hz에서 34Hz로 가라앉는 서브 베이스.
-                float boomFreq = Mathf.Lerp(95f, 34f, Mathf.Clamp01(t * 5.5f));
-                boomPhase += boomFreq / SampleRate;
-                float boom = Mathf.Sin(boomPhase * TwoPi) * Mathf.Exp(-t * 7.2f);
-                LowPassFast(ref boomState, boom, boomStateAlpha);
-                buffer[i] += boom * 0.72f + boomState * 0.55f;
-
-                // 손바닥을 밀어내는 공기 마찰.
-                float whoosh = LowPass(ref airState, Noise(rng), Mathf.Lerp(2600f, 900f, progress)) *
-                               Mathf.Clamp01(t / 0.05f) *
-                               Mathf.Exp(-t * 9f) * 0.34f;
-                buffer[i] += whoosh;
-            }
-
-            // 중고역 충격파 크래크 (장풍이 명중하는 순간).
-            int start = Mathf.RoundToInt(0.055f * SampleRate);
-            int length = Mathf.RoundToInt(0.18f * SampleRate);
-            float crackState = 0f;
-            float crackStateAlpha = LowPassAlpha(900f);
-
-            for (int i = 0; i < length; i++)
-            {
-                int index = start + i;
-                if (index >= buffer.Length) break;
-
-                float t = i / (float)SampleRate;
-
-                float band = Noise(rng);
-                float low = LowPassFast(ref crackState, band, crackStateAlpha);
-                float high = (band - low) * Mathf.Exp(-t * 42f) * 0.9f;
-                buffer[index] += high;
-
-                // 짧은 금속성 스냅으로 "쾅"의 날을 세운다.
-                buffer[index] += Mathf.Sin(t * TwoPi * 1840f) * Mathf.Exp(-t * 75f) * 0.32f;
-                buffer[index] += Mathf.Sin(t * TwoPi * 2760f) * Mathf.Exp(-t * 95f) * 0.18f;
-            }
-
-            // 잔향: 낮게 깔리는 공명.
-            AddTone(buffer, 0.06f, 0.32f, 68.5f, 0.22f, WaveKind.Sine, 0.01f, 6.5f);
-
-            return MakeClip("SFX_KungFuPalm", buffer, 0.94f);
-        }
-
-        private AudioClip BuildKungFuParry(float[] scratch, System.Random rng)
-        {
-            const float duration = 0.68f;
-            SampleBuffer buffer = RentBuffer(scratch, duration);
-
-            // 중국 무술 청동 징("챙~!"): 비화성 배음이 겹쳐 금속 울림을 만든다.
-            float[] partials = { 1f, 1.51f, 2.03f, 2.76f, 3.42f, 5.40f, 8.93f };
-            float[] gains = { 0.50f, 0.34f, 0.26f, 0.22f, 0.14f, 0.10f, 0.05f };
-            float[] decays = { 3.2f, 4.1f, 5.0f, 5.8f, 7.4f, 9.6f, 14f };
-            const float fundamental = 523.25f;
-
-            for (int i = 0; i < partials.Length; i++)
-            {
-                // 비화성 배음을 각기 다른 감쇠로 겹쳐 청동 징의 금속 울림을 만든다.
-                AddTone(buffer, 0f, duration, fundamental * partials[i], gains[i],
-                    WaveKind.Sine, 0.002f, decays[i]);
-            }
-
-            // 지속되는 맥놀이(beating)로 징의 살아있는 떨림을 흉내낸다.
-            AddTone(buffer, 0f, duration, fundamental * 1.005f, 0.16f, WaveKind.Sine, 0.002f, 3.0f);
-            AddTone(buffer, 0f, duration, fundamental * 2.762f, 0.09f, WaveKind.Triangle, 0.002f, 6.5f);
-
-            // 금속 타격 자체의 어택 트랜지언트.
-            float strikeState = 0f;
-            float strikeStateAlpha = LowPassAlpha(2400f);
-            for (int i = 0; i < buffer.Length; i++)
-            {
-                float t = i / (float)SampleRate;
-                float band = Noise(rng);
-                float low = LowPassFast(ref strikeState, band, strikeStateAlpha);
-                float strike = (band - low) * Mathf.Exp(-t * 220f) * 0.55f;
-                buffer[i] += strike;
-            }
-
-            // 반짝이는 검격 튕김 꼬리: 위로 올라가는 고음 화음.
-            AddTone(buffer, 0.035f, 0.34f, 1567.98f, 0.16f, WaveKind.Sine, 0.004f, 6.2f);
-            AddTone(buffer, 0.065f, 0.40f, 2093.00f, 0.13f, WaveKind.Sine, 0.004f, 5.6f);
-            AddTone(buffer, 0.10f, 0.46f, 3135.96f, 0.10f, WaveKind.Sine, 0.004f, 5.0f);
-            AddTone(buffer, 0.14f, 0.42f, 4186.01f, 0.06f, WaveKind.Sine, 0.004f, 6.4f);
-
-            return MakeClip("SFX_KungFuParry", buffer, 0.9f);
-        }
-
-        // ------------------------------------------------------------------
         // Movement / wall-run / skill cues
         // ------------------------------------------------------------------
 
@@ -1633,53 +1576,6 @@ namespace Nyangrak
             AddTone(buffer, 0.28f, 0.26f, 2349.32f, 0.10f, WaveKind.Sine, 0.004f, 8f);
 
             return MakeClip("SFX_SkillCast", buffer, 0.9f);
-        }
-
-        private AudioClip BuildHeavyImpact(float[] scratch, System.Random rng)
-        {
-            const float duration = 0.85f;
-            SampleBuffer buffer = RentBuffer(scratch, duration);
-            float subPhase = 0f;
-            float bodyPhase = 0f;
-            float crunchState = 0f;
-            float crunchStateAlpha = LowPassAlpha(7000f);
-            float rumbleState = 0f;
-            float rumbleStateAlpha = LowPassAlpha(320f);
-
-            for (int i = 0; i < buffer.Length; i++)
-            {
-                float t = i / (float)SampleRate;
-
-                // 깊게 가라앉는 서브 베이스 슬램.
-                float subFreq = Mathf.Lerp(78f, 26f, Mathf.Clamp01(t * 5.5f));
-                subPhase += subFreq / SampleRate;
-                float sub = Mathf.Sin(subPhase * TwoPi) * Mathf.Exp(-t * 4.2f) * 1.05f;
-
-                float bodyFreq = Mathf.Lerp(140f, 46f, Mathf.Clamp01(t * 9f));
-                bodyPhase += bodyFreq / SampleRate;
-                float body = Mathf.Sin(bodyPhase * TwoPi) * Mathf.Exp(-t * 9f) * 0.65f;
-
-                // 뼈가 부러지는 듯한 날카로운 크런치.
-                float crunch = LowPassFast(ref crunchState, Noise(rng), crunchStateAlpha) * Mathf.Exp(-t * 46f) * 0.75f;
-
-                // 잔향처럼 남는 낮은 럼블.
-                float rumble = LowPassFast(ref rumbleState, Noise(rng), rumbleStateAlpha) * Mathf.Exp(-t * 5f) * 0.50f;
-
-                buffer[i] = sub + body + crunch + rumble;
-            }
-
-            // 짧게 남는 금속성 링.
-            float[] partials = { 1f, 1.72f, 2.41f, 3.83f };
-            float[] gains = { 0.20f, 0.14f, 0.09f, 0.05f };
-            float[] decays = { 5.5f, 6.8f, 8.2f, 11f };
-
-            for (int i = 0; i < partials.Length; i++)
-            {
-                AddTone(buffer, 0.02f, 0.55f, 330f * partials[i], gains[i],
-                    WaveKind.Sine, 0.001f, decays[i]);
-            }
-
-            return MakeClip("SFX_HeavyImpact", buffer, 0.95f);
         }
 
         private AudioClip BuildJump(float[] scratch, System.Random rng)

@@ -56,6 +56,21 @@ namespace Nyangrak
         [SerializeField] private float parryStaminaRestore = 40f;
         [SerializeField] private float perfectDodgeStaminaRestore = 35f;
         [SerializeField] private float hitInvulnDuration = 0.25f;
+        [SerializeField] private float perfectDodgeWindowDuration = 0.24f;
+        [SerializeField] private float minStaggerLockDuration = 0.22f;
+        [SerializeField] private float knockbackImpulseDuration = 0.22f;
+
+        [Header("Landing")]
+        [Tooltip("착지 먼지/사운드가 터지는 최소 낙하 속도(초당 m, 음수 기준 절댓값).")]
+        [SerializeField] private float landingImpactMinVelocity = 5.5f;
+        [Tooltip("착지 사운드가 최대 강도가 되는 낙하 속도(초당 m, 음수 기준 절댓값).")]
+        [SerializeField] private float landingImpactMaxVelocity = 15f;
+
+        [Header("Wall Run Tuning")]
+        [SerializeField] private float cornerBlendDuration = 0.14f;
+        [SerializeField] private float wallLostGraceDuration = 0.11f;
+        [SerializeField] private float wallInputReleaseDuration = 0.16f;
+        [SerializeField] private float sameWallBlockDuration = 0.34f;
 
         public float MaxHP => maxHP;
         public float CurrentHP { get; private set; }
@@ -137,7 +152,6 @@ namespace Nyangrak
         private float _wallRunTextCooldown;
 
         // Wall-run corner chaining (inner concave / outer convex 90° corners)
-        private const float CornerBlendDuration = 0.14f;
         private Vector3 _wallTargetNormal;
         private Vector3 _wallTargetDir;
         private float _cornerBlendTimer;
@@ -187,30 +201,39 @@ namespace Nyangrak
             }
 
             float dt = Time.deltaTime;
-
-            if (_invulnTimer > 0f) _invulnTimer -= dt;
-            if (_parryTimer > 0f) _parryTimer = Mathf.Max(0f, _parryTimer - dt);
-            if (_perfectDodgeWindow > 0f) _perfectDodgeWindow -= dt;
-            if (IsWallRunning)
-            {
-                _staminaDelayTimer = staminaRegenDelay;
-            }
-            else if (_staminaDelayTimer > 0f) _staminaDelayTimer -= dt;
-            else if (CurrentStamina < maxStamina)
-            {
-                CurrentStamina = Mathf.Min(maxStamina, CurrentStamina + staminaRegenRate * dt);
-            }
-
-            if (_jumpBufferTimer > 0f) _jumpBufferTimer -= dt;
-            if (_dodgeBufferTimer > 0f) _dodgeBufferTimer -= dt;
-            if (_doubleJumpCooldown > 0f) _doubleJumpCooldown -= dt;
-            if (_wallRunAttachCooldown > 0f) _wallRunAttachCooldown -= dt;
-            if (_sameWallBlockTimer > 0f) _sameWallBlockTimer -= dt;
-            if (_wallRunTextCooldown > 0f) _wallRunTextCooldown -= dt;
-
             bool canControl = GameManager.Instance == null || GameManager.Instance.CurrentState == GameState.Playing;
-            if (!canControl)
+            if (canControl)
             {
+                if (_invulnTimer > 0f) _invulnTimer -= dt;
+                if (_parryTimer > 0f) _parryTimer = Mathf.Max(0f, _parryTimer - dt);
+                if (_perfectDodgeWindow > 0f) _perfectDodgeWindow -= dt;
+                if (IsWallRunning)
+                {
+                    _staminaDelayTimer = staminaRegenDelay;
+                }
+                else if (_staminaDelayTimer > 0f) _staminaDelayTimer -= dt;
+                else if (CurrentStamina < maxStamina)
+                {
+                    CurrentStamina = Mathf.Min(maxStamina, CurrentStamina + staminaRegenRate * dt);
+                }
+
+                if (_jumpBufferTimer > 0f) _jumpBufferTimer -= dt;
+                if (_dodgeBufferTimer > 0f) _dodgeBufferTimer -= dt;
+                if (_doubleJumpCooldown > 0f) _doubleJumpCooldown -= dt;
+                if (_wallRunAttachCooldown > 0f) _wallRunAttachCooldown -= dt;
+                if (_sameWallBlockTimer > 0f) _sameWallBlockTimer -= dt;
+                if (_wallRunTextCooldown > 0f) _wallRunTextCooldown -= dt;
+            }
+            else
+            {
+                // 상점/일시정지/타이틀에서는 스태미나·타이머를 회복/진행하지 않고,
+                // 남아 있던 입력 버퍼와 무적/패링 창이 다른 상태로 새지 않게 정리한다.
+                _jumpBufferTimer = 0f;
+                _dodgeBufferTimer = 0f;
+                _perfectDodgeWindow = 0f;
+                _parryTimer = 0f;
+                _invulnTimer = 0f;
+
                 if (IsWallRunning) StopWallRun();
                 _horizontalVelocity = Vector3.zero;
                 Animator?.SetMoveSpeed(0f);
@@ -452,10 +475,10 @@ namespace Nyangrak
 
         private void HandleLanding()
         {
-            if (_minAirVelY < -5.5f)
+            if (_minAirVelY < -landingImpactMinVelocity)
             {
                 VFXHelper.SpawnDustPuff(transform.position);
-                float intensity = Mathf.InverseLerp(-5.5f, -15f, _minAirVelY);
+                float intensity = Mathf.InverseLerp(-landingImpactMinVelocity, -landingImpactMaxVelocity, _minAirVelY);
                 SoundManager.Instance?.PlayLanding(Mathf.Lerp(0.45f, 1.0f, intensity));
             }
             _minAirVelY = 0f;
@@ -483,10 +506,10 @@ namespace Nyangrak
             Animator?.PlayAction(CatAnimationAction.DoubleJump, 0.40f);
             SoundManager.Instance?.PlayDoubleJump();
 
-            Color airCyan = new Color(0.55f, 0.96f, 1f);
+            Color airCyan = NyangrakColors.WallRunCyan;
             VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.08f, airCyan, 1.85f);
-            VFXHelper.SpawnDustPuff(transform.position + Vector3.up * 0.10f, new Color(0.85f, 0.96f, 1f, 0.65f));
-            VFXHelper.SpawnAfterimage(transform.position, transform.rotation, new Color(0.50f, 0.96f, 1f, 0.62f));
+            VFXHelper.SpawnDustPuff(transform.position + Vector3.up * 0.10f, WithAlpha(NyangrakColors.WallRunCyan, 0.65f));
+            VFXHelper.SpawnAfterimage(transform.position, transform.rotation, WithAlpha(NyangrakColors.WallRunCyan, 0.62f));
             VFXHelper.SpawnSpeedLinesBurst(transform.position + Vector3.up * 0.65f, Vector3.up, airCyan, 5);
             GameManager.Instance?.cameraController?.PulseFov(3.5f, 0.18f);
 
@@ -731,12 +754,12 @@ namespace Nyangrak
                     // edge must never drop the run while the cat is still wrapping onto the face.
                     if (_cornerBlendTimer > 0f)
                     {
-                        _wallLostGrace = Mathf.Min(_wallLostGrace + dt, 0.10f);
+                        _wallLostGrace = Mathf.Min(_wallLostGrace + dt, wallLostGraceDuration);
                     }
                     else
                     {
                         _wallLostGrace += dt;
-                        if (_wallLostGrace > 0.11f)
+                        if (_wallLostGrace > wallLostGraceDuration)
                         {
                             StopWallRun();
                             return;
@@ -750,7 +773,7 @@ namespace Nyangrak
             if (input.sqrMagnitude < 0.05f)
             {
                 _wallInputReleaseTimer += dt;
-                if (_wallInputReleaseTimer > 0.16f)
+                if (_wallInputReleaseTimer > wallInputReleaseDuration)
                 {
                     StopWallRun();
                     return;
@@ -960,7 +983,7 @@ namespace Nyangrak
 
             _wallTargetNormal = newHit.normal;
             _wallTargetDir = newForward.normalized;
-            _cornerBlendTimer = CornerBlendDuration;
+            _cornerBlendTimer = cornerBlendDuration;
             _cornerTransitionCooldown = 0.22f;
             _cornerCameraAssistTimer = 0.42f;
             _cornerBlendOuter = isOuterCorner;
@@ -1004,7 +1027,7 @@ namespace Nyangrak
             _jumpBufferTimer = 0f;
 
             _lastWallNormal = WallNormal;
-            _sameWallBlockTimer = 0.34f;
+            _sameWallBlockTimer = sameWallBlockDuration;
             _wallRunAttachCooldown = 0.10f;
 
             Vector3 launch = WallNormal * wallJumpAwaySpeed + _wallRunDir * wallJumpForwardSpeed;
@@ -1085,7 +1108,7 @@ namespace Nyangrak
             _invulnTimer = Mathf.Max(_invulnTimer, dodgeInvulnDuration);
             CurrentState = PlayerState.Dodge;
 
-            _perfectDodgeWindow = 0.24f;
+            _perfectDodgeWindow = perfectDodgeWindowDuration;
             _perfectDodgeTriggered = false;
 
             Animator?.PlayAction(CatAnimationAction.Dodge, dodgeDuration);
@@ -1169,12 +1192,12 @@ namespace Nyangrak
             }
         }
 
-        public void ApplyActionLock(PlayerState state, float duration, bool allowSlowMove = false)
+        public void ApplyActionLock(PlayerState state, float duration, bool allowSlowMove = false, bool overwriteTimer = false)
         {
             if (!IsAlive) return;
             if (IsWallRunning) StopWallRun();
             CurrentState = state;
-            _actionLockTimer = Mathf.Max(_actionLockTimer, duration);
+            _actionLockTimer = overwriteTimer ? duration : Mathf.Max(_actionLockTimer, duration);
             _allowSlowMoveDuringLock = allowSlowMove;
         }
 
@@ -1205,7 +1228,7 @@ namespace Nyangrak
                 RestoreStamina(parryStaminaRestore);
                 SoundManager.Instance?.PlayKungFuParry();
                 VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.1f, NyangrakColors.TaichiTeal, 4.4f);
-                VFXHelper.SpawnHitRing(transform.position + Vector3.up * 1.15f, new Color(1f, 0.92f, 0.38f), 2.8f);
+                VFXHelper.SpawnHitRing(transform.position + Vector3.up * 1.15f, NyangrakColors.KungFuGold, 2.8f);
                 VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.4f, "태극 반격!!", NyangrakColors.TaichiTeal, 1.55f);
                 GameManager.Instance?.cameraController?.PulseFov(-8f, 0.30f);
                 GameManager.Instance?.cameraController?.Shake(0.22f, 0.24f);
@@ -1222,9 +1245,9 @@ namespace Nyangrak
                     _perfectDodgeTriggered = true;
                     RestoreStamina(perfectDodgeStaminaRestore);
                     SoundManager.Instance?.PlayPerfectDodge();
-                    VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.1f, new Color(1f, 0.88f, 0.2f), 3.6f);
-                    VFXHelper.SpawnHitRing(transform.position + Vector3.up * 1.1f, new Color(1f, 0.92f, 0.35f), 2.2f);
-                    VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.3f, "저스트 회피!!", new Color(1f, 0.92f, 0.25f), 1.45f);
+                    VFXHelper.SpawnShockwaveRing(transform.position + Vector3.up * 0.1f, NyangrakColors.WarmGold, 3.6f);
+                    VFXHelper.SpawnHitRing(transform.position + Vector3.up * 1.1f, NyangrakColors.WarmGold, 2.2f);
+                    VFXHelper.SpawnFloatingText(transform.position + Vector3.up * 2.3f, "저스트 회피!!", NyangrakColors.WarmGold, 1.45f);
                     GameManager.Instance?.cameraController?.PulseFov(-7f, 0.28f);
                     GameManager.Instance?.cameraController?.Shake(0.14f, 0.14f);
                     StartCoroutine(PerfectDodgeBulletTimeRoutine());
@@ -1253,7 +1276,7 @@ namespace Nyangrak
             if (knockbackForce.sqrMagnitude > 0.01f)
             {
                 knockbackForce.y = 0f;
-                LaunchForwardImpulse(knockbackForce, 0.22f);
+                LaunchForwardImpulse(knockbackForce, knockbackImpulseDuration);
             }
 
             if (CurrentHP <= 0f)
@@ -1274,8 +1297,10 @@ namespace Nyangrak
             }
             else if (stunDuration > 0f || isStagger)
             {
-                float lockDur = Mathf.Max(0.22f, stunDuration);
-                ApplyActionLock(PlayerState.Hit, lockDur, false);
+                float lockDur = Mathf.Max(minStaggerLockDuration, stunDuration);
+                // 기존 스킬 락(예: 레이저 1.5초)이 남아 있어도 피격 스턴 시간으로 덮어써야
+                // 짧은 경직 후 정상적으로 복귀한다.
+                ApplyActionLock(PlayerState.Hit, lockDur, false, true);
                 Animator?.PlayAction(CatAnimationAction.Hit, lockDur);
                 OnActionInterrupted?.Invoke();
             }
@@ -1302,6 +1327,9 @@ namespace Nyangrak
         /// </summary>
         private void OnDisable()
         {
+            // 벽 달리기 도중 비활성화되어도 카메라 롤/FOV가 남지 않게 정리한다.
+            if (IsWallRunning) StopWallRun(false);
+
             if (!_bulletTimeActive) return;
             _bulletTimeActive = false;
             if (GameManager.Instance != null) GameManager.Instance.ReleaseTimeScale(NyangrakTimeScaleKeys.BulletTime);

@@ -38,6 +38,28 @@ namespace Nyangrak
         [Tooltip("스트레이핑 유지 거리 배율 (attackRange * strafeTriggerRangeMult).")]
         public float strafeTriggerRangeMult = 2.2f;
 
+        [Header("전투 / 보상 튜닝")]
+        [Tooltip("구간 증원 시 강제 어그로 최소 감지 거리.")]
+        [SerializeField] private float minDetectRange = 30f;
+        [Tooltip("공격 전조(웅크리기) 지속 시간(초).")]
+        [SerializeField] private float attackWindupDuration = 0.36f;
+        [Tooltip("공격 적중 시 플레이어에게 가하는 넉백 속도.")]
+        [SerializeField] private float attackKnockbackForce = 3.5f;
+        [Tooltip("공격 후 좌우 스트레이핑 최소 유지 시간(초).")]
+        [SerializeField] private float minStrafeDuration = 0.55f;
+        [Tooltip("공격 후 좌우 스트레이핑 최대 유지 시간(초).")]
+        [SerializeField] private float maxStrafeDuration = 0.95f;
+        [Tooltip("이 값 이상의 피해를 받으면 먼지 연출을 추가로 재생한다.")]
+        [SerializeField] private float staggerDamageThreshold = 25f;
+        [Tooltip("넉백 벡터가 없을 때 기본으로 밀려나는 속도.")]
+        [SerializeField] private float defaultHitKnockback = 3f;
+        [Tooltip("엘리트가 보틀캡을 분산 드롭하기 위한 최소 보유량.")]
+        [SerializeField] private int eliteDropThreshold = 15;
+        [Tooltip("엘리트 보틀캡 분산 드롭 최소 픽업 수.")]
+        [SerializeField] private int eliteDropMinCount = 2;
+        [Tooltip("엘리트 보틀캡 분산 드롭 최대 픽업 수(배타적 상한).")]
+        [SerializeField] private int eliteDropMaxCount = 4;
+
         [Header("참조")]
         public CatProceduralAnimator animator;
         [Tooltip("월드 HP바 컴포넌트. 비워두면 자식 오브젝트에서 자동 탐색한다.")]
@@ -136,6 +158,7 @@ namespace Nyangrak
         private void OnDisable()
         {
             ActiveEnemies.Remove(this);
+            StopAllCoroutines();
             _attacking = false;
             _lightHitPauseTimer = 0f;
             _deathSlideTimer = 0f;
@@ -151,7 +174,7 @@ namespace Nyangrak
             _encounter = encounter;
             if (forceAggro)
             {
-                detectRange = Mathf.Max(detectRange, 30f);
+                detectRange = Mathf.Max(detectRange, minDetectRange);
             }
         }
 
@@ -179,6 +202,9 @@ namespace Nyangrak
             if (!gameObject.scene.isLoaded) return;
             if (GameManager.Instance == null || GameManager.Instance.CurrentState != GameState.Playing) return;
 
+            // 파괴 직전에 사망 상태로 확정해야 웨이브 잔여 수 집계에 살아있는 적으로 잡히지 않는다.
+            _dead = true;
+            CurrentHP = 0f;
             _defeatedNotified = true;
             if (_encounter != null)
             {
@@ -350,8 +376,8 @@ namespace Nyangrak
             _fallbackMoving = false;
             if (AgentReady)
             {
-                _agent.isStopped = true;
-                _agent.ResetPath();
+                if (!_agent.isStopped) _agent.isStopped = true;
+                if (_agent.hasPath || _agent.pathPending) _agent.ResetPath();
             }
         }
 
@@ -454,14 +480,13 @@ namespace Nyangrak
             _attacking = true;
 
             // 1) 명확한 전조: 뒤로 웅크리며 기 모으기.
-            animator?.PlayAction(CatAnimationAction.BossWindup, 0.36f);
+            animator?.PlayAction(CatAnimationAction.BossWindup, attackWindupDuration);
             VFXHelper.SpawnTelegraphFlash(
                 transform.position + Vector3.up * 1.95f,
                 new Color(1f, 0.25f, 0.15f));
 
             float t = 0f;
-            const float Windup = 0.36f;
-            while (t < Windup)
+            while (t < attackWindupDuration)
             {
                 if (_dead || _stunTimer > 0f || _staggerTimer > 0f || !IsGameplayActive())
                 {
@@ -489,7 +514,7 @@ namespace Nyangrak
                 && FlatDistance(_player.position) <= attackRange * 1.4f)
             {
                 Vector3 hitPoint = _player.position + Vector3.up * 1.1f;
-                Vector3 knockback = FlatDirectionToPlayer() * 3.5f;
+                Vector3 knockback = FlatDirectionToPlayer() * attackKnockbackForce;
 
                 // 무적 회피/반격 자세 중이면 PlayerController가 연출을 처리한다.
                 // 데미지 텍스트/피격음/스파크는 PlayerController.TakeDamage가 담당하므로 여기서 중복 재생하지 않는다.
@@ -497,7 +522,8 @@ namespace Nyangrak
             }
 
             // 3) 공격 후 좌우 스트레이핑으로 자리 재배치.
-            _strafeTimer = Random.Range(0.55f, 0.95f);
+            float strafeMax = Mathf.Max(minStrafeDuration, maxStrafeDuration);
+            _strafeTimer = Random.Range(minStrafeDuration, strafeMax);
             _strafeSign = Random.value < 0.5f ? -1f : 1f;
 
             _attacking = false;
@@ -557,7 +583,7 @@ namespace Nyangrak
             }
 
             // 큰 데미지나 넉백을 받으면 먼지를 일으켜 타격감을 강화한다.
-            if (amount >= 25f || knockbackForce.sqrMagnitude > 0.01f)
+            if (amount >= staggerDamageThreshold || knockbackForce.sqrMagnitude > 0.01f)
             {
                 VFXHelper.SpawnDustPuff(transform.position);
             }
@@ -568,7 +594,7 @@ namespace Nyangrak
                 // 넉백 값이 없으면 맞은 지점 반대 방향으로 살짝 밀려난다.
                 Vector3 away = transform.position - hitPoint;
                 away.y = 0f;
-                if (away.sqrMagnitude > 0.0001f) knockback = away.normalized * 3f;
+                if (away.sqrMagnitude > 0.0001f) knockback = away.normalized * defaultHitKnockback;
             }
             if (isElite)
             {
@@ -691,10 +717,12 @@ namespace Nyangrak
                 GameManager.Instance?.NotifyZone1EnemyDefeated();
             }
 
-            // 엘리트는 보틀캡을 2~3개로 쪼개 주변에 뿌려 처치 보상이 쏠쏠하게 느껴지게 한다.
-            if (isElite && bottleCapDrop >= 15)
+            // 엘리트는 보틀캡을 여러 개로 쪼개 주변에 뿌려 처치 보상이 쏠쏠하게 느껴지게 한다.
+            if (isElite && bottleCapDrop >= eliteDropThreshold)
             {
-                int dropCount = Random.Range(2, 4);
+                int minDrop = Mathf.Max(1, eliteDropMinCount);
+                int maxDrop = Mathf.Max(minDrop + 1, eliteDropMaxCount);
+                int dropCount = Random.Range(minDrop, maxDrop);
                 int baseValue = bottleCapDrop / dropCount;
                 int remainder = bottleCapDrop - baseValue * dropCount;
                 for (int i = 0; i < dropCount; i++)

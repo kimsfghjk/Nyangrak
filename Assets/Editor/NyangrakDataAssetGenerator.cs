@@ -152,7 +152,15 @@ namespace Nyangrak.EditorTools
         private static void EnsureCampaignBalance(bool forceOverwrite)
         {
             CampaignBalanceAsset balance = LoadOrCreateAsset<CampaignBalanceAsset>(NyangrakResourcePaths.CampaignBalanceAssetPath, out bool created);
-            if (!(forceOverwrite || created)) return;
+            bool needsPopulate = forceOverwrite || created ||
+                                 balance.zone1 == null || balance.zone1.waves == null ||
+                                 balance.zone1.waves.Length == 0 || balance.finalBossDtungho == null;
+            if (!needsPopulate) return;
+
+            if (!forceOverwrite && !created)
+            {
+                Debug.LogWarning("[NyangrakDataAssetGenerator] CampaignBalance.asset이 비어 있거나 손상되어 기본 밸런스로 복구합니다.");
+            }
 
             balance.totalZones = NyangrakGameplayRules.DefaultTotalZones;
             balance.bonusCapValueSmall = 10;
@@ -388,7 +396,11 @@ namespace Nyangrak.EditorTools
             {
                 string path = AssetDatabase.GUIDToAssetPath(guid);
                 AudioClip clip = AssetDatabase.LoadAssetAtPath<AudioClip>(path);
-                if (clip == null) continue;
+                if (clip == null)
+                {
+                    Debug.LogWarning("[NyangrakDataAssetGenerator] AudioClip을 로드하지 못해 오디오 카탈로그에서 제외합니다: " + path);
+                    continue;
+                }
 
                 string fileName = Path.GetFileNameWithoutExtension(path);
                 // 끝의 _0/_1/_2/_3 같은 인덱스 접미사를 제거해 큐 ID를 만든다. (punch_2 → punch)
@@ -463,7 +475,11 @@ namespace Nyangrak.EditorTools
             foreach (string path in paths)
             {
                 Texture2D tex = AssetDatabase.LoadAssetAtPath<Texture2D>(path);
-                if (tex == null) continue;
+                if (tex == null)
+                {
+                    Debug.LogWarning("[NyangrakDataAssetGenerator] VFX Texture2D를 로드하지 못해 카탈로그에서 제외합니다: " + path);
+                    continue;
+                }
                 entries.Add(new VfxTextureEntry
                 {
                     key = Path.GetFileNameWithoutExtension(path),
@@ -522,6 +538,37 @@ namespace Nyangrak.EditorTools
 
             // 블렌드/표면 상태는 런타임 VFXHelper와 동일한 공용 헬퍼로 적용해 불일치를 원천 차단한다.
             VFXHelper.ConfigureTransparentMaterialState(mat, additive);
+
+            // 빌트인 파이프라인 시절의 레거시/무효 키워드(_FLIPBOOKBLENDING_OFF 등)가 URP .mat에
+            // 남아 직렬화되거나 빌드 배리언트를 오염시키지 않도록 정리한다.
+            // (_SURFACE_TYPE_TRANSPARENT 등 현재 셰이더에 필요한 키워드는 그대로 유지)
+            const string legacyFlipbookBlendingOffKeyword = "_FLIPBOOKBLENDING_OFF";
+            mat.DisableKeyword(legacyFlipbookBlendingOffKeyword);
+            string[] currentKeywords = mat.shaderKeywords;
+            List<string> cleanedKeywords = new List<string>(currentKeywords.Length + 1);
+            bool removedStaleKeyword = false;
+            for (int i = 0; i < currentKeywords.Length; i++)
+            {
+                string keyword = currentKeywords[i];
+                if (string.IsNullOrEmpty(keyword) || keyword == legacyFlipbookBlendingOffKeyword)
+                {
+                    removedStaleKeyword = true;
+                    continue;
+                }
+                if (!cleanedKeywords.Contains(keyword))
+                {
+                    cleanedKeywords.Add(keyword);
+                }
+            }
+            if (!cleanedKeywords.Contains(NyangrakShaders.SurfaceTransparentKeyword))
+            {
+                cleanedKeywords.Add(NyangrakShaders.SurfaceTransparentKeyword);
+                removedStaleKeyword = true;
+            }
+            if (removedStaleKeyword)
+            {
+                mat.shaderKeywords = cleanedKeywords.ToArray();
+            }
 
             EditorUtility.SetDirty(mat);
             return mat;

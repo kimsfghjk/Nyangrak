@@ -18,6 +18,8 @@ namespace Nyangrak
         public float collisionRadius = 0.3f;
         [Tooltip("카메라와 벽 사이에 유지하는 최소 여유 거리.")]
         [SerializeField] private float collisionWallPadding = 0.15f;
+        [Tooltip("벽에 막혔을 때 카메라가 당겨질 수 있는 최소 거리.")]
+        [SerializeField] private float minCollisionDistance = 0.55f;
         public LayerMask collisionMask = ~0;
         [Tooltip("게임 시작 시의 기본 피치 각(도).")]
         [SerializeField] private float initialPitch = 18f;
@@ -25,6 +27,26 @@ namespace Nyangrak
         [Header("Feel")]
         public float wallRunRollSmooth = 10f;
         public float speedFovSmooth = 8f;
+        [Tooltip("FOV 펀치 최소 델타(도).")]
+        [SerializeField] private float minFovPunch = -12f;
+        [Tooltip("FOV 펀치 최대 델타(도).")]
+        [SerializeField] private float maxFovPunch = 16f;
+        [Tooltip("기본 FOV 펀치 지속 시간(초).")]
+        [SerializeField] private float defaultFovPunchDuration = 0.22f;
+        [Tooltip("벽달리기 더치롤 최대 각도(도).")]
+        [SerializeField] private float maxWallRunRoll = 18f;
+        [Tooltip("속도 FOV 최소 델타(도).")]
+        [SerializeField] private float minSpeedFov = -6f;
+        [Tooltip("속도 FOV 최대 델타(도).")]
+        [SerializeField] private float maxSpeedFov = 14f;
+
+        [Header("Title Orbit")]
+        [SerializeField] private float titleOrbitSpeed = 12f;
+        [SerializeField] private float titlePitch = 16f;
+
+        [Header("Corner Yaw Assist")]
+        [Tooltip("마우스를 조작한 직후 코너 보조 회전을 약화시키는 유예 시간(초).")]
+        [SerializeField] private float mouseOverrideGrace = 0.18f;
 
         [Header("Hit Impact Feel")]
         [Tooltip("타격 셰이크 노이즈 주파수. 클수록 날카롭고 잘게 떨린다. (Hit shake noise frequency)")]
@@ -77,10 +99,12 @@ namespace Nyangrak
         private int _ignoreRaycastMask;
         private readonly RaycastHit[] _castHits = new RaycastHit[16];
 
+        // Current collision-clamped boom distance. Snaps inward on obstruction and eases outward.
+        private float _currentDistance;
+
         // Corner yaw assist: remembers the last real mouse movement so automated steering
         // can defer to the player instantly.
         private float _lastMouseMoveTime = -1000f;
-        private const float MouseOverrideGrace = 0.18f;
 
         public float Yaw => _yaw;
         /// <summary>Seconds since the player last moved the mouse meaningfully.</summary>
@@ -97,6 +121,7 @@ namespace Nyangrak
             _cam = GetComponent<Camera>();
             if (_cam != null) _baseFov = _cam.fieldOfView;
             if (_ignoreRaycastMask == 0) _ignoreRaycastMask = LayerMask.GetMask(NyangrakCollisionFilter.IgnoreRaycastLayerName);
+            _currentDistance = distance;
 
             if (target != null)
             {
@@ -138,9 +163,10 @@ namespace Nyangrak
         }
 
         /// <summary>Punches the field of view; it eases back to the base value on its own.</summary>
-        public void PulseFov(float deltaFov, float duration = 0.22f)
+        public void PulseFov(float deltaFov, float duration = -1f)
         {
-            _fovTarget = Mathf.Clamp(deltaFov, -12f, 16f);
+            if (duration <= 0f) duration = defaultFovPunchDuration;
+            _fovTarget = Mathf.Clamp(deltaFov, minFovPunch, maxFovPunch);
             _fovTimer = Mathf.Max(_fovTimer, duration);
         }
 
@@ -172,16 +198,16 @@ namespace Nyangrak
             if (shakeDuration > 0f && shakeMagnitude > 0f) Shake(shakeDuration, shakeMagnitude);
         }
 
-        /// <summary>Sustained Dutch-angle roll (degrees) used while wall-running. Clamped to ±18°.</summary>
+        /// <summary>Sustained Dutch-angle roll (degrees) used while wall-running. Clamped to ±maxWallRunRoll.</summary>
         public void SetWallRunRoll(float targetRollDegrees)
         {
-            _targetRoll = Mathf.Clamp(targetRollDegrees, -18f, 18f);
+            _targetRoll = Mathf.Clamp(targetRollDegrees, -maxWallRunRoll, maxWallRunRoll);
         }
 
-        /// <summary>Sustained extra FOV (degrees) that rides on top of the punch offset. Clamped -6..14.</summary>
+        /// <summary>Sustained extra FOV (degrees) that rides on top of the punch offset. Clamped by min/maxSpeedFov.</summary>
         public void SetSpeedFov(float targetDelta)
         {
-            _targetSpeedFov = Mathf.Clamp(targetDelta, -6f, 14f);
+            _targetSpeedFov = Mathf.Clamp(targetDelta, minSpeedFov, maxSpeedFov);
         }
 
         /// <summary>
@@ -201,7 +227,7 @@ namespace Nyangrak
 
             // Recent mouse movement means the player is steering: cut the assist down gently
             // instead of fighting their input.
-            if (Time.unscaledTime - _lastMouseMoveTime < MouseOverrideGrace) blend *= 0.25f;
+            if (Time.unscaledTime - _lastMouseMoveTime < mouseOverrideGrace) blend *= 0.25f;
 
             _yaw = Mathf.LerpAngle(_yaw, targetYaw, blend);
         }
@@ -240,8 +266,8 @@ namespace Nyangrak
                       (GameManager.Instance.CurrentState == GameState.Paused &&
                        GameManager.Instance.StateBeforePause == GameState.Title)))
             {
-                _yaw += 12f * dt;
-                _pitch = 16f;
+                _yaw += titleOrbitSpeed * dt;
+                _pitch = titlePitch;
             }
 
             Quaternion rot = Quaternion.Euler(_pitch, _yaw, 0f);
@@ -283,14 +309,32 @@ namespace Nyangrak
 
             if (closestDist < float.MaxValue)
             {
-                targetDist = Mathf.Clamp(closestDist - collisionWallPadding, 1.2f, distance);
+                float minDist = Mathf.Min(minCollisionDistance, distance);
+                targetDist = Mathf.Clamp(closestDist - collisionWallPadding, minDist, distance);
             }
 
-            desiredPos = pivot + dir * targetDist;
+            bool snappedInward = false;
+            if (targetDist < _currentDistance)
+            {
+                // 벽에 가려지는 순간 즉시 당겨 카메라가 벽을 뚫고 나가지 않게 한다.
+                _currentDistance = targetDist;
+                snappedInward = true;
+            }
+            else if (targetDist > _currentDistance)
+            {
+                // 시야가 트이면 부드럽게 원래 거리로 밀려나온다.
+                _currentDistance = Mathf.Lerp(_currentDistance, targetDist, 1f - Mathf.Exp(-followSmooth * dt));
+            }
+
+            desiredPos = pivot + dir * _currentDistance;
             if (!_posInitialized)
             {
                 _smoothedPosition = desiredPos;
                 _posInitialized = true;
+            }
+            else if (snappedInward)
+            {
+                _smoothedPosition = desiredPos;
             }
             else
             {
